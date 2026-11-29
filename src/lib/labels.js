@@ -1,0 +1,41 @@
+// Printable QR labels for batches and units. Opens a print-ready page in a new window.
+
+import QRCode from "qrcode";
+import { kindLabel, qrText } from "./tracking.js";
+
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+
+// items: [{ type: "batch" | "unit", code, title, note }]
+export async function labelSheet(items, base) {
+  const cells = await Promise.all(
+    items.map(async (it) => {
+      const svg = await QRCode.toString(qrText(it.type, it.code, base), { type: "svg", errorCorrectionLevel: "M", margin: 1 });
+      return `<figure>${svg}<figcaption><b>${esc(it.code)}</b><span>${esc(it.title)}</span>${it.note ? `<small>${esc(it.note)}</small>` : ""}<em>${it.type === "batch" ? "BATCH" : "UNIT"}</em></figcaption></figure>`;
+    }),
+  );
+  return `<!doctype html><html><head><meta charset="utf-8"><title>QR labels</title><style>
+  body{font-family:system-ui,sans-serif;margin:12mm;color:#000}
+  .bar{margin-bottom:8mm}.bar button{font:inherit;padding:6px 14px}
+  main{display:grid;grid-template-columns:repeat(auto-fill,minmax(58mm,1fr));gap:6mm}
+  figure{margin:0;border:1px dashed #999;padding:4mm;break-inside:avoid;text-align:center}
+  svg{width:42mm;height:42mm}
+  figcaption{display:flex;flex-direction:column;gap:1mm}
+  b{font-size:16pt;letter-spacing:.5px}span{font-size:10pt}small{font-size:8pt;color:#444}
+  em{font-style:normal;font-size:7pt;letter-spacing:2px;color:#444}
+  @media print{.bar{display:none}body{margin:8mm}}
+  </style></head><body><div class="bar"><button onclick="print()">Print</button> ${items.length} label(s). Scan with the dashboard's scan page, or the phone camera app.</div><main>${cells.join("")}</main></body></html>`;
+}
+
+export async function printLabels(items) {
+  // Open the window first (inside the click), then fill it: browsers block pop-ups opened later
+  const w = window.open("", "_blank");
+  if (!w) throw new Error("The browser blocked the label window. Allow pop-ups for this site.");
+  w.document.write("<p style='font-family:system-ui'>Making labels…</p>");
+  const html = await labelSheet(items, `${location.origin}${location.pathname}`);
+  w.document.open();
+  w.document.write(html);
+  w.document.close();
+}
+
+export const unitLabel = (u) => ({ type: "unit", code: u.code, title: u.name, note: kindLabel(u.kind) });
+export const batchLabel = (b) => ({ type: "batch", code: b.code, title: b.meal, note: [b.quantity && `${b.quantity} meals`, b.flight].filter(Boolean).join(" · ") });

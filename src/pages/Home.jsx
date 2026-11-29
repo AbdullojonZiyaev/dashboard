@@ -5,6 +5,9 @@ import { outOfRange } from "../lib/alerts.js";
 import { fmtAgo, plural } from "../lib/format.js";
 import { Reading, StatusBadge, StatusIcon } from "../components/Badges.jsx";
 import { Skeleton, Tile } from "../components/UI.jsx";
+import { UnitCard } from "./Tracking.jsx";
+import { useLiveSpec } from "../lib/backend.js";
+import { contents, useTracking } from "../lib/tracking.js";
 
 // What button an attention item gets, by alert kind
 function attentionAction(a, ctx) {
@@ -118,6 +121,8 @@ export default function Home({ ctx, wall }) {
         </section>
       )}
 
+      <LiveUnits ctx={ctx} wall={wall} />
+
       {view.sections.units && !wall && (
         <section className="card" aria-label="Storage at a glance">
           <div className="card-head">
@@ -147,5 +152,35 @@ export default function Home({ ctx, wall }) {
         </section>
       )}
     </div>
+  );
+}
+
+// Live from the backend: what the data loggers scanned into each unit. Hidden when the
+// backend is not reachable or nothing is registered, so the simulated view stays as it was.
+function LiveUnits({ ctx, wall }) {
+  const data = useTracking(true, 10000);
+  const [spec] = useLiveSpec();
+  if (data.status !== "live" || !data.units.length) return null;
+  const { units, loose } = contents(data);
+  const now = Date.now() / 1000;
+  return (
+    <section className="card" aria-label="Batches in each unit (live)">
+      <div className="card-head">
+        <h2>
+          Batches in each unit <span className="live-tag">live</span>
+        </h2>
+        {!wall && (
+          <button className="btn btn-quiet" onClick={() => ctx.go("tracking")}>
+            Open Batch tracking <ChevronRight size={16} />
+          </button>
+        )}
+      </div>
+      <div className="unit-grid compact">
+        {units.map((u) => (
+          <UnitCard key={u.code} u={u} spec={spec} now={now} compact />
+        ))}
+      </div>
+      {loose.length > 0 && <p className="muted small">{plural(loose.length, "batch is", "batches are")} not in any unit.</p>}
+    </section>
   );
 }

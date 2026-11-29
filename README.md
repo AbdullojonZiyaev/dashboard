@@ -40,11 +40,13 @@ temperature comes from the sensor of the unit it is in.
 
 | Screen | What it answers |
 |---|---|
-| **Home** | "Is everything OK?" Attention banner with a button per problem (one green line when all is fine), 4 summary tiles, where meals are now (Kitchen → Cold storage → Truck → Aircraft), storage at a glance |
+| **Home** | "Is everything OK?" Attention banner with a button per problem (one green line when all is fine), 4 summary tiles, where meals are now (Kitchen → Cold storage → Truck → Aircraft), **batches in each unit (live)** when the backend has units registered, storage at a glance |
 | **Alerts** | One list: Act now → Check soon → Info, then Handled and Resolved (folded). Similar alerts are grouped. Each opens a side panel: what happened, last-hour chart, affected meals, what to do, **Mark as fixed** (with Undo). New alerts wait behind a "N new alerts · Show" pill |
 | **Find a meal** | Scan or type a batch code. Header card (status, location, temperature, expiry countdown, flight), journey timeline with problems where they happened, temperature chart with the safe range shaded |
 | **Batches** | Shared list pattern: search, Status / Where / Flight filters as removable chips, saved views, sortable columns, row side panel, select rows → Export |
 | **Storage** | Trolleys, trucks and cold rooms: summary stats, unit table (columns chosen in **Customize view**), side panel with unit / sensor / period pickers and category tabs |
+| **Batch tracking** | Live from the backend: which batch is in which truck, trolley, fridge or cold room (with the unit's sensor temperature if one is linked), batches in no unit, the latest scans (from → to, who, when). **Manage** (admins sign in): add units and batches, print their QR labels, link a unit to a sensor, take a unit out of service / close a batch, add data logger accounts, reset passwords |
+| **Scanner** (`#/scan`, phone) | For data loggers, outside the dashboard. Sign in, scan a batch label and a unit label (either order) with the phone camera, or type the code; confirm. A batch already in a unit is **moved** (shown in amber: "Move B-1042 from Truck T-07 → Trolley C-104"). Keeps the unit for loading several batches; can take a batch out of its unit. Camera needs https:// (or localhost) |
 | **Flights** | Departures with Ready / Not ready / Preparing and a checklist per flight |
 | **Control chart** | Temperature control chart per location and sensor, from the **live backend** (current format: one sensor per device, from `/api/readings`; opens on **All time** since live data is sparse) or the **best case** simulated data: readings with the centre line (CL), control limits (UCL / LCL, calculated from the sensor's data) and specification limits (USL / LSL, the fixed safety limits). Flags readings outside the limits, 6 rising or falling readings in a row (trend) and 8 on one side of CL (shift), with an alert history and a table of all sensors |
 | **Devices** | Sensor box health: signal (bars + words, **?** explains dBm), power ("Plugged in" / "On battery"), memory card, firmware, missing messages |
@@ -92,12 +94,17 @@ The **Sensor readings** page reads the backend API (`../backend`) through the de
 forwarded to `http://127.0.0.1:8000` (set `BACKEND_URL` to change it). Start the backend with
 `docker compose up` in `system/backend`, then `npm run dev` here.
 
+**Batch tracking** and the **Scanner** need the backend too, and an account: create the first admin on the
+server (see `../backend/README.md`), then add the data loggers under **Batch tracking → Manage**. Print the QR
+labels there: each one is a link to `https://<server>/#/scan?batch=…` (or `?unit=…`), so the phone's own
+camera app also opens the scanner with that code filled in.
+
 ### On the server (Docker)
 
 `Dockerfile` builds the dashboard (runs the tests, then `npm run build`) and serves the result with nginx
 (`nginx.conf`). No `dist/` folder is needed on the server. nginx forwards `/backend/*` to the API container
-(`http://api:8000`) over the shared Docker network `catering`, read-only (GET only), so the same build works
-locally and on the server.
+(`http://api:8000`) over the shared Docker network `catering` (GET, POST, PATCH; sign-in is rate-limited to
+10 a minute per address), so the same build works locally and on the server.
 
 ```bash
 # backend first: it creates the "catering" network
@@ -179,6 +186,8 @@ src/
     stats.js             min / avg / max, time in range, excursions
     spc.js               control chart limits and rules (UCL / CL / LCL, trend, shift)
     backend.js           reads readings and devices from the backend API
+    tracking.js          batch tracking: API calls, sign-in session, QR code text, units' contents
+    labels.js            printable QR labels (qrcode)
     view.js              Customize view options
     router.js            hash routes (#/page/arg?filters) so Back keeps filters
     prefs.js             theme, density, handled alerts, recent meals (browser storage)
@@ -189,16 +198,18 @@ src/
   components/            Shell (top bar, nav, search), DataTable, TempChart, BatchView, UnitDetail,
                          UI (side panel, menu, tiles, toasts), Badges, CustomizeView, ChatPanel
   components/ControlChart.jsx  the control chart
+  components/QrScanner.jsx     camera QR reader (BarcodeDetector, or jsQR loaded on demand)
+  components/SignIn.jsx        sign-in form (scanner and Manage)
   pages/                 Home, Alerts, Find, Batches, Storage (also Devices), Flights, Control, Readings,
-                         Reports, Settings
+                         Tracking, Scan (phone page, rendered without the dashboard), Reports, Settings
 server/
   chatPlugin.js          POST /api/chat → Claude (dev and preview servers)
 ```
 
 ## Not in this prototype
 
-Login, users and roles (the user menu, "I'm on it" ownership, operator vs supervisor buttons and the
+Sign-in for the dashboard itself (only the Scanner and Batch tracking → Manage have accounts), roles beyond data logger / admin (the user menu, "I'm on it" ownership, operator vs supervisor buttons and the
 per-station operator screen wait for that plan), the site switcher, actions that change data (Move, Hold,
 New batch, Release: they need the backend), Arabic / right-to-left, escalation to the food safety manager,
-scheduled reports and the other front ends (data-logger app, admin console). "Mark as fixed" is saved in the
+scheduled reports, and linking the live batch tracking to the simulated batches and flights. "Mark as fixed" is saved in the
 browser only.

@@ -1,16 +1,17 @@
 import { useEffect, useRef, useState } from "react";
-import { Activity, Bell, Cpu, FileText, House, MessageCircle, Package, Plane, Radio, ScanLine, Search, Settings, Warehouse } from "lucide-react";
+import { Activity, Bell, Boxes, Cpu, FileText, House, MessageCircle, Package, Plane, Radio, ScanLine, Search, Settings, Warehouse } from "lucide-react";
 import { deviceInfo } from "../data/registry.js";
 import { Code, StatusIcon } from "./Badges.jsx";
 
 // Side navigation, icon + word (DESIGN.md §4.1, §4.2). DESIGN.md asks for at most 9;
-// Control chart and Sensor readings were added on request, making 11.
+// Control chart, Sensor readings and Batch tracking were added on request, making 12.
 export const NAV = [
   { page: "home", label: "Home", icon: House },
   { page: "alerts", label: "Alerts", icon: Bell, phone: true },
   { page: "find", label: "Find a meal", icon: ScanLine, phone: true },
   { page: "batches", label: "Batches", icon: Package },
   { page: "storage", label: "Storage", icon: Warehouse },
+  { page: "tracking", label: "Batch tracking", icon: Boxes },
   { page: "flights", label: "Flights", icon: Plane },
   { page: "control", label: "Control chart", icon: Activity },
   { page: "devices", label: "Devices", icon: Cpu },

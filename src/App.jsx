@@ -26,8 +26,9 @@ import Reports from "./pages/Reports.jsx";
 import Settings from "./pages/Settings.jsx";
 import Control from "./pages/Control.jsx";
 import Readings from "./pages/Readings.jsx";
+import Tracking from "./pages/Tracking.jsx";
 
-const PAGES = { home: Home, alerts: Alerts, find: Find, batches: Batches, storage: Storage, devices: Storage, flights: Flights, control: Control, readings: Readings, reports: Reports, settings: Settings };
+const PAGES = { home: Home, alerts: Alerts, find: Find, batches: Batches, storage: Storage, devices: Storage, flights: Flights, control: Control, readings: Readings, tracking: Tracking, reports: Reports, settings: Settings };
 const RAW_KEEP = 400;
 const isTyping = () => /INPUT|SELECT|TEXTAREA/.test(document.activeElement?.tagName ?? "");
 const TOUR = [
