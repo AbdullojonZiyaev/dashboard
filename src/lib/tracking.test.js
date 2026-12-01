@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { classify, contents, parseScan, qrText } from "./tracking.js";
+import { batchStays, classify, contents, historyCsv, parseScan, qrText, stayTemps } from "./tracking.js";
 
 const batches = [
   { code: "B-1042", meal: "Biryani", quantity: 120, container: "T-07", assigned_at: "2026-11-29T10:00:00Z" },
@@ -42,5 +42,35 @@ describe("contents", () => {
     expect(truck.sensor.temperature).toBe(4.1);
     expect(list[0].kind).toBe("truck");
     expect(loose.map((b) => b.code)).toEqual(["B-1043"]);
+  });
+});
+
+
+describe("batch history", () => {
+  const moves = [
+    { id: 3, container: "T-07", previous: "TR-104", assigned_at: "2026-11-29T12:00:00Z", assigned_by: "Ali" },
+    { id: 1, container: "CR-1", previous: null, assigned_at: "2026-11-29T10:00:00Z", assigned_by: "Ali" },
+    { id: 2, container: "TR-104", previous: "CR-1", assigned_at: "2026-11-29T11:00:00Z", assigned_by: "Sara" },
+  ];
+  it("turns scans into stays, oldest first, the last one open", () => {
+    const s = batchStays(moves);
+    expect(s.map((x) => x.unit)).toEqual(["CR-1", "TR-104", "T-07"]);
+    expect(s[0].to).toBe(s[1].from);
+    expect(s[1].to - s[1].from).toBe(3600);
+    expect(s[2].to).toBeNull();
+    expect(s[1].by).toBe("Sara");
+  });
+  it("summarises the temperature during a stay", () => {
+    const r = [21, 22, 26, 19].map((t, i) => ({ received_at: `2026-11-29T10:${10 + i * 10}:00Z`, temperature: t }));
+    r.push({ received_at: "2026-11-29T11:30:00Z", temperature: 99 }); // after the stay
+    const from = Date.parse("2026-11-29T10:00:00Z") / 1000;
+    const t = stayTemps(r, from, from + 3600, { lsl: 20, usl: 25 });
+    expect(t).toMatchObject({ n: 4, min: 19, max: 26, avg: 22, outside: 2 });
+    expect(stayTemps([], from, null).n).toBe(0);
+  });
+  it("exports CSV safely", () => {
+    const csv = historyCsv({ code: "B-1", meal: "=cmd, \"x\"" }, batchStays(moves), (c) => c);
+    expect(csv.split("\n")).toHaveLength(4);
+    expect(csv).toContain(`"'=cmd, ""x"""`);
   });
 });

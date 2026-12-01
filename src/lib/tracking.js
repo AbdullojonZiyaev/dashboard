@@ -182,3 +182,48 @@ export function contents({ units, batches, devices = [] }) {
 }
 
 export const tsOf = (iso) => (iso ? Date.parse(iso) / 1000 : null);
+
+// ---- one batch's whole history ----
+
+// Scans of one batch (any order) -> its stays, oldest first:
+// [{ id, unit (code or null = in no unit), previous, from, to (null = still there), by }]
+export function batchStays(moves) {
+  const asc = moves.slice().sort((a, b) => Date.parse(a.assigned_at) - Date.parse(b.assigned_at) || a.id - b.id);
+  return asc.map((m, i) => ({
+    id: m.id,
+    unit: m.container,
+    previous: m.previous ?? (i > 0 ? asc[i - 1].container : null),
+    from: tsOf(m.assigned_at),
+    to: i + 1 < asc.length ? tsOf(asc[i + 1].assigned_at) : null,
+    by: m.assigned_by,
+  }));
+}
+
+// Temperature while the batch was in a unit: readings [{received_at, temperature}] between from and to
+export function stayTemps(readings, from, to, spec) {
+  const vals = readings.filter((r) => {
+    const t = tsOf(r.received_at);
+    return t >= from && (to === null || t <= to) && Number.isFinite(r.temperature);
+  });
+  if (!vals.length) return { n: 0 };
+  const temps = vals.map((r) => r.temperature);
+  const outside = spec ? temps.filter((t) => t > spec.usl || t < spec.lsl).length : 0;
+  return { n: temps.length, min: Math.min(...temps), max: Math.max(...temps), avg: temps.reduce((a, b) => a + b, 0) / temps.length, outside };
+}
+
+const csvCell = (v) => {
+  const s = v === null || v === undefined ? "" : String(v);
+  // Quote, and stop spreadsheet apps reading a value as a formula
+  return /^[=+\-@]/.test(s) || /[",\n]/.test(s) ? `"${(/^[=+\-@]/.test(s) ? "'" : "") + s.replace(/"/g, '""')}"` : s;
+};
+
+export function historyCsv(batch, stays, unitName, temps = {}) {
+  const iso = (ts) => (ts ? new Date(ts * 1000).toISOString() : "");
+  const rows = [["batch", "meal", "from", "to", "unit_code", "unit", "minutes", "scanned_by", "readings", "min_c", "avg_c", "max_c", "readings_outside_limits"]];
+  for (const s of stays) {
+    const t = temps[s.id] ?? {};
+    const end = s.to ?? Date.now() / 1000;
+    rows.push([batch.code, batch.meal, iso(s.from), iso(s.to), s.unit ?? "", s.unit ? unitName(s.unit) : "not in a unit", Math.round((end - s.from) / 60), s.by, t.n ?? "", t.n ? t.min.toFixed(1) : "", t.n ? t.avg.toFixed(1) : "", t.n ? t.max.toFixed(1) : "", t.n ? t.outside : ""]);
+  }
+  return rows.map((r) => r.map(csvCell).join(",")).join("\n");
+}
