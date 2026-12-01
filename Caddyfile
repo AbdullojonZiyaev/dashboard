@@ -1,0 +1,7 @@
+# HTTPS in front of the dashboard (needed for the phone camera on the Scanner page).
+# Caddy gets a free Let's Encrypt certificate for $DOMAIN, renews it by itself and
+# sends http:// visitors to https://. Everything is passed on to the dashboard's nginx.
+{$DOMAIN} {
+	encode gzip
+	reverse_proxy dashboard:80
+}

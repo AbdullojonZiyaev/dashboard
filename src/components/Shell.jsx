@@ -1,17 +1,18 @@
 import { useEffect, useRef, useState } from "react";
-import { Activity, Bell, Boxes, Cpu, FileText, House, MessageCircle, Package, Plane, Radio, ScanLine, Search, Settings, Warehouse } from "lucide-react";
+import { Activity, Bell, Boxes, Cpu, FileText, House, Menu, MessageCircle, Package, Plane, Radio, ScanLine, Search, Settings, Warehouse, X } from "lucide-react";
 import { deviceInfo } from "../data/registry.js";
 import { Code, StatusIcon } from "./Badges.jsx";
 
 // Side navigation, icon + word (DESIGN.md §4.1, §4.2). DESIGN.md asks for at most 9;
 // Control chart, Sensor readings and Batch tracking were added on request, making 12.
+// Below 1024 px the nav is a bottom bar with the `bar` pages and a "More" sheet with all of them.
 export const NAV = [
-  { page: "home", label: "Home", icon: House },
-  { page: "alerts", label: "Alerts", icon: Bell, phone: true },
-  { page: "find", label: "Find a meal", icon: ScanLine, phone: true },
+  { page: "home", label: "Home", icon: House, bar: true },
+  { page: "alerts", label: "Alerts", icon: Bell, bar: true },
+  { page: "find", label: "Find a meal", short: "Find", icon: ScanLine, bar: true },
   { page: "batches", label: "Batches", icon: Package },
   { page: "storage", label: "Storage", icon: Warehouse },
-  { page: "tracking", label: "Batch tracking", icon: Boxes },
+  { page: "tracking", label: "Batch tracking", short: "Tracking", icon: Boxes, bar: true },
   { page: "flights", label: "Flights", icon: Plane },
   { page: "control", label: "Control chart", icon: Activity },
   { page: "devices", label: "Devices", icon: Cpu },
@@ -21,26 +22,59 @@ export const NAV = [
 ];
 
 export function SideNav({ page, go, badge }) {
+  const [more, setMore] = useState(false);
+  const inMore = !NAV.find((n) => n.page === page)?.bar;
+  useEffect(() => {
+    if (!more) return;
+    const onKey = (e) => e.key === "Escape" && setMore(false);
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [more]);
+  const item = (n, extra = "") => (
+    <a
+      key={n.page}
+      href={`#/${n.page}`}
+      className={`nav-item ${page === n.page ? "active" : ""} ${extra}`}
+      aria-current={page === n.page ? "page" : undefined}
+      title={n.label}
+      onClick={(e) => {
+        e.preventDefault();
+        setMore(false);
+        go(n.page);
+      }}
+    >
+      <n.icon size={20} aria-hidden="true" />
+      <span className="nav-label">
+        {n.short ? (
+          <>
+            <span className="label-full">{n.label}</span>
+            <span className="label-short">{n.short}</span>
+          </>
+        ) : (
+          n.label
+        )}
+      </span>
+      {n.page === "alerts" && badge > 0 && <span className="nav-count">{badge}</span>}
+    </a>
+  );
   return (
-    <nav className="sidenav" aria-label="Main">
-      {NAV.map((n) => (
-        <a
-          key={n.page}
-          href={`#/${n.page}`}
-          className={`nav-item ${page === n.page ? "active" : ""} ${n.phone ? "on-phone" : ""}`}
-          aria-current={page === n.page ? "page" : undefined}
-          title={n.label}
-          onClick={(e) => {
-            e.preventDefault();
-            go(n.page);
-          }}
-        >
-          <n.icon size={20} aria-hidden="true" />
-          <span className="nav-label">{n.label}</span>
-          {n.page === "alerts" && badge > 0 && <span className="nav-count">{badge}</span>}
-        </a>
-      ))}
-    </nav>
+    <>
+      <nav className="sidenav" aria-label="Main">
+        {NAV.map((n) => item(n, n.bar ? "on-bar" : ""))}
+        <button className={`nav-item nav-more ${inMore ? "active" : ""}`} onClick={() => setMore((m) => !m)} aria-expanded={more} aria-controls="nav-sheet">
+          {more ? <X size={20} aria-hidden="true" /> : <Menu size={20} aria-hidden="true" />}
+          <span className="nav-label">{inMore && !more ? NAV.find((n) => n.page === page)?.label ?? "More" : "More"}</span>
+        </button>
+      </nav>
+      {more && (
+        <>
+          <div className="nav-sheet-backdrop" onClick={() => setMore(false)} aria-hidden="true" />
+          <nav id="nav-sheet" className="nav-sheet" aria-label="All pages">
+            {NAV.map((n) => item(n))}
+          </nav>
+        </>
+      )}
+    </>
   );
 }
 

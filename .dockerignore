@@ -7,3 +7,4 @@ dist
 *.log
 Dockerfile
 compose.yaml
+Caddyfile

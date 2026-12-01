@@ -1,4 +1,7 @@
-# Builds the dashboard (see Dockerfile) and serves it with nginx on port 80.
+# Builds the dashboard (see Dockerfile) and serves it over HTTPS.
+#   caddy      ports 80 + 443: HTTPS certificate (Let's Encrypt) for DOMAIN, forwards to "dashboard"
+#   dashboard  nginx with the built dashboard; /backend/* goes on to the API
+# Set DOMAIN in .env (e.g. DOMAIN=rit-catering.duckdns.org); it must point at this server.
 # Update on the server with:  git pull && docker compose up -d --build
 # Joins the backend's "catering" network so /backend/* can reach the API container.
 # Start the backend first: it creates that network.
@@ -6,17 +9,38 @@ services:
   dashboard:
     build: .
     image: catering-dashboard
-    ports:
-      - "80:80"
     networks:
       - catering
     restart: unless-stopped
-    logging:
+    logging: &logging
       driver: json-file
       options:
         max-size: "5m"
         max-file: "2"
 
+  caddy:
+    image: caddy:2-alpine
+    environment:
+      DOMAIN: ${DOMAIN:?Set DOMAIN in .env to this server's domain name, e.g. DOMAIN=rit-catering.duckdns.org}
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data # the certificate: keep it, or Let's Encrypt limits new ones
+      - caddy_config:/config
+    depends_on:
+      - dashboard
+    networks:
+      - catering
+    restart: unless-stopped
+    logging: *logging
+
 networks:
   catering:
     external: true
+
+volumes:
+  caddy_data:
+  caddy_config:

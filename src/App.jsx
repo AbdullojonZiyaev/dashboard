@@ -12,7 +12,7 @@ import { usePref } from "./lib/prefs.js";
 import { navigate, useRoute } from "./lib/router.js";
 import { buildSnapshot } from "./lib/assistant.js";
 import { RANGES } from "./components/UnitDetail.jsx";
-import { NAV, SideNav, TopBar } from "./components/Shell.jsx";
+import { SideNav, TopBar } from "./components/Shell.jsx";
 import { MoreMenu, Toasts } from "./components/UI.jsx";
 import { StatusIcon } from "./components/Badges.jsx";
 import ChatPanel from "./components/ChatPanel.jsx";
@@ -138,11 +138,6 @@ export default function App() {
   useEffect(() => {
     if (route.page === "find" && route.arg && plan.byCode[route.arg]) setRecent((r) => [route.arg, ...r.filter((c) => c !== route.arg)].slice(0, 6));
   }, [route.page, route.arg]); // eslint-disable-line react-hooks/exhaustive-deps
-
-  // Phones show Alerts and Find only (DESIGN.md §4.3)
-  useEffect(() => {
-    if (window.matchMedia("(max-width: 767px)").matches && !NAV.find((n) => n.page === route.page)?.phone && route.page !== "wall") navigate("alerts", null, {}, { replace: true });
-  }, [route]);
 
   // Theme, density and text size on <html>, so every token follows
   useEffect(() => {

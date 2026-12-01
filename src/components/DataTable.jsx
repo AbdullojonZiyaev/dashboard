@@ -57,7 +57,32 @@ export default function DataTable({ columns, rows, rowKey, onOpen, activeKey, se
 
   return (
     <div className="table-wrap">
-      <table className="dtable" aria-label={label}>
+      {/* Phones show each row as a card without the header row, so sorting moves to this menu */}
+      {columns.some((c) => c.sort) && rows.length > 1 && (
+        <label className="dtable-sort">
+          <span className="muted small">Sort by</span>
+          <select
+            value={sort ? `${sort.key}:${sort.dir}` : ""}
+            onChange={(e) => {
+              const [key, dir] = e.target.value.split(":");
+              setSort(key ? { key, dir } : null);
+            }}
+          >
+            {!sort && <option value="">Default order</option>}
+            {columns
+              .filter((c) => c.sort)
+              .flatMap((c) => [
+                <option key={`${c.key}:asc`} value={`${c.key}:asc`}>
+                  {c.label} ↑
+                </option>,
+                <option key={`${c.key}:desc`} value={`${c.key}:desc`}>
+                  {c.label} ↓
+                </option>,
+              ])}
+          </select>
+        </label>
+      )}
+      <table className="dtable dtable-cards" aria-label={label}>
         <thead>
           <tr>
             {selectable && (
@@ -106,7 +131,7 @@ export default function DataTable({ columns, rows, rowKey, onOpen, activeKey, se
                   </td>
                 )}
                 {columns.map((c) => (
-                  <td key={c.key} className={c.align === "right" ? "num" : ""}>
+                  <td key={c.key} className={c.align === "right" ? "num" : ""} data-label={typeof c.label === "string" && c.label ? c.label : undefined}>
                     {c.render(r)}
                   </td>
                 ))}
