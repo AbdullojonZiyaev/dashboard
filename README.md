@@ -85,6 +85,19 @@ temperatures, doors, batteries, signal and any unit by name. The panel header sh
 The endpoint only exists in `npm run dev` and `npm run preview`; a static build on another web server uses the
 offline answers until the FastAPI backend provides `/api/chat`.
 
+## Live sensor alerts (`src/lib/liveAlerts.js`)
+
+The backend sensors raise real alerts (bell, Alerts page, Home banner, wall screen, pop-up), checked every 15 s:
+
+- **Too warm / too cold** (Act now): the latest reading is outside the live USL/LSL set on the Control chart page.
+  The sentence names the unit the sensor is fitted to (Batch tracking → Manage → Sensor) and the batches inside;
+  the alert shows the last hour of readings and links to the batches, the control chart and Batch tracking.
+- **No data** (Check soon; Act now when batches are inside): a sensor fitted to a unit has been quiet for 5 of its
+  usual intervals, and at least 5 min. Sensors not fitted to a unit, or quiet for over a week, are ignored.
+
+They end by themselves (moved to Resolved) when the readings are back inside the limits. They use the real clock
+and are marked **live**; the simulated alerts keep the simulation's clock.
+
 ## Control chart limits (`src/lib/spc.js`)
 
 USL and LSL are fixed, not calculated: the food-safety limits in `src/config.js` (0–5 °C) for the simulated data, and for the live backend sensor a range set on the Control chart page (default 20–25 °C, since the test sensor is at room temperature; saved in the browser, also used to highlight readings on the Sensor readings page). UCL, CL and LCL are calculated from the

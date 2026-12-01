@@ -183,7 +183,8 @@ export function deviceAlerts(d, now) {
   return out;
 }
 
-export const sortAlerts = (list) => list.sort((a, b) => RANK[a.severity] - RANK[b.severity] || (a.since ?? Infinity) - (b.since ?? Infinity));
+// Most severe first; within a severity the live (real) sensors first, then the oldest
+export const sortAlerts = (list) => list.sort((a, b) => RANK[a.severity] - RANK[b.severity] || Number(!!b.live) - Number(!!a.live) || (a.since ?? Infinity) - (b.since ?? Infinity));
 
 export function allAlerts(devices, now) {
   return sortAlerts(Object.values(devices).flatMap((d) => deviceAlerts(d, now)));

@@ -6,6 +6,7 @@ import { fmtAgo, fmtDateTime, fmtSpan, plural } from "../lib/format.js";
 import { Code, SeverityBadge, StatusBadge, StatusIcon } from "../components/Badges.jsx";
 import { EmptyState, SidePanel, Skeleton } from "../components/UI.jsx";
 import TempChart, { SERIES } from "../components/TempChart.jsx";
+import { BACKEND_SENSOR } from "../lib/backend.js";
 import { sensorLabel } from "../lib/alerts.js";
 
 const NO_GROUP = new Set(["temp", "expired", "packing", "door", "expiring"]);
@@ -126,7 +127,11 @@ function AlertTitle({ a }) {
   );
 }
 
-function AlertRow({ a, now, onOpen, active, note, resolved }) {
+// Live (backend) alerts run on the real clock, the simulated ones on the simulation's
+const clock = (a, now) => (a.live ? Date.now() / 1000 : now);
+
+function AlertRow({ a, now: simNow, onOpen, active, note, resolved }) {
+  const now = clock(a, simNow);
   return (
     <li>
       <button className={`alert-row alert-${resolved ? "resolved" : a.severity} ${active ? "active" : ""}`} onClick={() => onOpen(a)}>
@@ -134,6 +139,7 @@ function AlertRow({ a, now, onOpen, active, note, resolved }) {
         <span className="alert-main">
           <span className="alert-sentence">{a.sentence}</span>
           <span className="alert-meta muted small">
+            {a.live && <span className="live-tag">live</span>}
             {a.place}
             {a.since && (
               <>
@@ -179,7 +185,8 @@ function GroupRow({ items, now, onOpen }) {
 
 // What happened, a small chart, affected meals and the next steps (DESIGN.md §5.3)
 function AlertDetail({ a, ctx }) {
-  const { now, devices, picture } = ctx;
+  const { devices, picture } = ctx;
+  const now = clock(a, ctx.now);
   const [fixing, setFixing] = useState(false);
   const [fix, setFix] = useState(FIXES[0]);
   const [note, setNote] = useState("");
@@ -201,6 +208,36 @@ function AlertDetail({ a, ctx }) {
           {!active && " · this has ended"}
         </p>
       </section>
+
+      {a.live && a.history?.length > 0 && (
+        <section>
+          <h3>Last hour</h3>
+          <TempChart data={a.history} series={[{ key: `t:${BACKEND_SENSOR}`, name: `Sensor ${a.liveDevice}`, color: SERIES[0] }]} from={now - 3600} to={now} height={200} />
+        </section>
+      )}
+
+      {a.live && a.liveBatches?.length > 0 && (
+        <section>
+          <h3>Batches inside</h3>
+          <ul className="inside">
+            {a.liveBatches.map((b) => (
+              <li key={b.code}>
+                <button className="row-link" onClick={() => ctx.go("tracking", null, { v: "history", batch: b.code })}>
+                  <span>
+                    {b.meal}
+                    {b.quantity ? ` · ${b.quantity} meals` : ""}
+                  </span>
+                  <Code>{b.code}</Code>
+                  <span className="muted small">
+                    {b.unitName}
+                    {b.flight ? ` · ${b.flight}` : ""}
+                  </span>
+                </button>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
 
       {d && ["temp", "door", "offline", "heater", "crc"].includes(a.kind) && (
         <section>
@@ -292,6 +329,16 @@ function AlertDetail({ a, ctx }) {
               Mark as fixed
             </button>
           )
+        )}
+        {a.live && (
+          <button className="btn btn-secondary" onClick={() => ctx.go("control", null, { src: "current", unit: a.liveDevice })}>
+            Open control chart
+          </button>
+        )}
+        {a.live && a.units?.length > 0 && (
+          <button className="btn btn-secondary" onClick={() => ctx.go("tracking")}>
+            Open Batch tracking
+          </button>
         )}
         {d && (
           <button className="btn btn-secondary" onClick={() => ctx.openUnit(d.id)}>

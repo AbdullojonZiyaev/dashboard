@@ -5,6 +5,7 @@ import { initialState, reducer } from "./data/store.js";
 import { deviceInfo } from "./data/registry.js";
 import { createMealPlan, mealPicture } from "./data/meals.js";
 import { allAlerts, sortAlerts } from "./lib/alerts.js";
+import { useLiveAlerts } from "./lib/liveAlerts.js";
 import { unitStatus } from "./lib/describe.js";
 import { fmtTime, plural } from "./lib/format.js";
 import { loadView, saveView } from "./lib/view.js";
@@ -93,7 +94,9 @@ export default function App() {
   const ready = Object.keys(state.devices).length > 0;
   const deviceAlerts = useMemo(() => allAlerts(state.devices, now), [state.devices, now]);
   const picture = useMemo(() => mealPicture(plan, state.devices, deviceAlerts, now), [plan, state.devices, deviceAlerts, now]);
-  const alerts = useMemo(() => sortAlerts([...deviceAlerts, ...picture.alerts]), [deviceAlerts, picture]);
+  // Live backend sensors too (real time; see lib/liveAlerts.js)
+  const liveAlerts = useLiveAlerts();
+  const alerts = useMemo(() => sortAlerts([...liveAlerts, ...deviceAlerts, ...picture.alerts]), [liveAlerts, deviceAlerts, picture]);
   const deviceList = Object.values(state.devices).filter((d) => view.kinds[deviceInfo(d.id).kind] ?? true);
   const visibleIds = new Set(deviceList.map((d) => d.id));
   const shownAlerts = alerts.filter((a) => !a.deviceId || visibleIds.has(a.deviceId));
@@ -121,7 +124,7 @@ export default function App() {
     const cur = new Map(alerts.map((a) => [a.id, a]));
     if (prev) {
       const ended = [...prev.values()].filter((a) => !cur.has(a.id) && a.severity !== "info");
-      if (ended.length) setResolved((r) => [...ended.map((a) => ({ ...a, endedAt: now })), ...r].slice(0, 50));
+      if (ended.length) setResolved((r) => [...ended.map((a) => ({ ...a, endedAt: a.live ? Date.now() / 1000 : now })), ...r].slice(0, 50));
       for (const a of alerts) {
         if (!prev.has(a.id) && a.severity === "critical" && !handled[a.id]) {
           toast({ tone: "critical", icon: <OctagonAlert size={18} />, text: a.sentence, action: { label: "Open", run: () => navigate("alerts", null, { id: a.id }) }, ms: 8000 });
@@ -157,7 +160,7 @@ export default function App() {
     saveView(v);
   };
   const markHandled = (a, note) => {
-    setHandled((h) => ({ ...h, [a.id]: { at: now, note } }));
+    setHandled((h) => ({ ...h, [a.id]: { at: a.live ? Date.now() / 1000 : now, note } }));
     toast({ text: "Marked as fixed. It moves to Handled.", action: { label: "Undo", run: () => setHandled((h) => Object.fromEntries(Object.entries(h).filter(([id]) => id !== a.id))) } });
   };
   const unhandle = (a) => setHandled((h) => Object.fromEntries(Object.entries(h).filter(([id]) => id !== a.id)));

@@ -3122,3 +3122,6 @@ a.btn {
     gap: 0;
   }
 }
+.alert-meta .live-tag {
+  margin: 0 6px 0 0;
+}
