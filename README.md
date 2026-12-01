@@ -110,24 +110,12 @@ camera app also opens the scanner with that code filled in.
 (`http://api:8000`) over the shared Docker network `catering` (GET, POST, PATCH; sign-in is rate-limited to
 10 a minute per address), so the same build works locally and on the server.
 
-**HTTPS.** Caddy (`Caddyfile`) sits in front on ports 80 and 443, gets a free Let's Encrypt certificate for
-`DOMAIN` (set in `.env`), renews it and redirects http:// to https://. HTTPS is required: phone browsers only
-allow the camera (Scanner page) on https:// pages. One-time setup:
-
-1. A domain name pointing at the server's public IP, e.g. a free one from duckdns.org
-   (`rit-catering.duckdns.org`). Use an AWS Elastic IP so the address doesn't change on restart.
-2. AWS security group: allow inbound TCP 80 and 443 (and UDP 443) from anywhere. Port 80 is needed for
-   Let's Encrypt's check and the redirect.
-3. On the server: `echo DOMAIN=rit-catering.duckdns.org > .env`, then the commands below.
-4. Print the QR labels again from https://: they contain the address they were printed from.
-
 ```bash
 # backend first: it creates the "catering" network
 cd backend && docker compose up -d --build
 # dashboard: clone this repo on the server once, then for every update
 git pull && docker compose up -d --build
-curl -s https://$DOMAIN/backend/health   # should print {"status":"ok","database":"connected"}
-docker compose logs caddy | grep -i certificate   # "certificate obtained successfully" 
+curl -s localhost/backend/health      # should print {"status":"ok","database":"connected"}
 ```
 
 The chatbot's `/api/chat` endpoint doesn't exist on nginx, so the assistant uses its offline answers there.
