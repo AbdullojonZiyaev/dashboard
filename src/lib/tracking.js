@@ -1,6 +1,7 @@
-// Batch tracking: which meal batch is in which truck, trolley, fridge or cold room.
-// Data comes from the backend (system/backend, tracking.py). Data loggers change it from the
-// scan page (#/scan) on their phone; the dashboard only reads it, without signing in.
+// Batch tracking from the backend (system/backend, tracking.py): the three stages of the process
+// flow, what each batch was made from, and which truck, trolley, fridge or cold room it is in.
+// Data loggers change it from the scan page (#/scan) on their phone; the dashboard only reads it,
+// without signing in.
 
 import { useCallback, useEffect, useState } from "react";
 import { BACKEND } from "./backend.js";
@@ -14,6 +15,73 @@ export const UNIT_KINDS = [
   ["other", "Other"],
 ];
 export const kindLabel = (k) => UNIT_KINDS.find(([v]) => v === k)?.[1] ?? k;
+
+// ---- the three stages ----
+//   ingredient lot    received from a supplier                  e.g. 20 kg chicken breast
+//   production batch  a dish cooked from ingredient lots          e.g. 15 kg grilled chicken
+//   meal batch        assembled from production batches, for a flight
+export const STAGES = [
+  { key: "ingredient", label: "Ingredient lot", plural: "Ingredient lots", short: "Lot", prefix: "L", units: ["kg", "L", "pcs"], example: "Chicken breast" },
+  { key: "production", label: "Production batch", plural: "Production batches", short: "Production", prefix: "P", units: ["kg", "L", "portions"], example: "Grilled chicken" },
+  { key: "meal", label: "Meal batch", plural: "Meal batches", short: "Meal", prefix: "M", units: ["meals"], example: "Chicken & rice meal" },
+];
+export const stageOf = (key) => STAGES.find((s) => s.key === key) ?? STAGES[2];
+// What each stage is made from
+export const INPUT_STAGE = { production: "ingredient", meal: "production" };
+
+// "20 kg", "120 meals", "" when no quantity
+export function fmtQty(b) {
+  if (b?.quantity === null || b?.quantity === undefined) return "";
+  const q = Number.isInteger(b.quantity) ? b.quantity : Math.round(b.quantity * 100) / 100;
+  return `${q}${b.quantity_unit ? ` ${b.quantity_unit}` : ""}`;
+}
+
+// Next free code for a stage: L-1, L-2 ... (one more than the highest number used)
+export function nextCode(stage, batches) {
+  const prefix = stageOf(stage).prefix;
+  const re = new RegExp(`^${prefix}-(\\d+)$`);
+  const max = batches.reduce((m, b) => Math.max(m, Number(b.code.match(re)?.[1] ?? 0)), 0);
+  return `${prefix}-${max + 1}`;
+}
+
+// A production or meal batch with nothing linked: its history is incomplete
+export const missingInputs = (b) => Boolean(INPUT_STAGE[b.stage]) && !(b.inputs?.length > 0);
+
+// What a batch was made from, all the way back: { batch, amount, children: [...] }
+// (stages only go forward, so there are no loops; `seen` guards against bad data anyway)
+export function traceBack(code, byCode, amount = null, seen = new Set()) {
+  const batch = byCode.get(code);
+  if (!batch || seen.has(code)) return { code, batch: batch ?? null, amount, children: [] };
+  const next = new Set(seen).add(code);
+  return { code, batch, amount, children: (batch.inputs ?? []).map((i) => traceBack(i.code, byCode, i.amount, next)) };
+}
+
+// What a batch went into, all the way forward
+export function traceForward(code, byCode, seen = new Set()) {
+  const batch = byCode.get(code);
+  if (!batch || seen.has(code)) return { code, batch: batch ?? null, children: [] };
+  const next = new Set(seen).add(code);
+  return { code, batch, children: (batch.used_in ?? []).map((c) => traceForward(c, byCode, next)) };
+}
+
+// Every batch in a trace tree (not the root)
+export function treeBatches(node) {
+  return node.children.flatMap((c) => [c, ...treeBatches(c)]);
+}
+
+// Meal batches grouped by flight, flights in code order; meal batches with no flight last
+export function byFlight(batches) {
+  const groups = new Map();
+  for (const b of batches) {
+    if (b.stage !== "meal") continue;
+    const k = b.flight ?? "";
+    if (!groups.has(k)) groups.set(k, []);
+    groups.get(k).push(b);
+  }
+  return [...groups.entries()]
+    .sort(([a], [b]) => (a === "") - (b === "") || a.localeCompare(b))
+    .map(([flight, list]) => ({ flight: flight || null, batches: list, meals: list.reduce((n, b) => n + (b.quantity_unit === "meals" || !b.quantity_unit ? (b.quantity ?? 0) : 0), 0) }));
+}
 
 const CODE_RE = /^[A-Z0-9][A-Z0-9_-]{0,39}$/;
 export const cleanCode = (s) => String(s ?? "").trim().toUpperCase();
@@ -127,9 +195,10 @@ export function useSession() {
 }
 
 // Units, batches (with where each is now) and the latest scans, refreshed every `pollMs`.
+// batches: the open ones; allBatches: closed ones too (codes in use, traces).
 // status: "checking" | "live" | "offline"
 export function useTracking(enabled = true, pollMs = 5000) {
-  const [state, setState] = useState({ status: "checking", units: [], batches: [], moves: [], devices: [], error: null, at: null });
+  const [state, setState] = useState({ status: "checking", units: [], batches: [], allBatches: [], moves: [], devices: [], error: null, at: null });
   const [tick, setTick] = useState(0);
   const refresh = useCallback(() => setTick((t) => t + 1), []);
   useEffect(() => {
@@ -140,13 +209,13 @@ export function useTracking(enabled = true, pollMs = 5000) {
       ctl = new AbortController();
       const timeout = setTimeout(() => ctl.abort(), 6000);
       try {
-        const [units, batches, moves, devices] = await Promise.all([
+        const [units, allBatches, moves, devices] = await Promise.all([
           api("/api/containers", { signal: ctl.signal }),
-          api("/api/batches", { signal: ctl.signal }),
+          api("/api/batches?include_inactive=true", { signal: ctl.signal }),
           api("/api/assignments?limit=30", { signal: ctl.signal }),
           api("/api/devices", { signal: ctl.signal }).catch(() => []),
         ]);
-        if (!stop) setState({ status: "live", units, batches, moves, devices, error: null, at: Date.now() });
+        if (!stop) setState({ status: "live", units, batches: allBatches.filter((b) => b.active), allBatches, moves, devices, error: null, at: Date.now() });
       } catch (e) {
         if (!stop) setState((s) => ({ ...s, status: "offline", error: e.name === "AbortError" ? "no answer within 6 s" : e.message, at: Date.now() }));
       } finally {
@@ -165,6 +234,7 @@ export function useTracking(enabled = true, pollMs = 5000) {
 }
 
 // Group batches by the unit they are in. -> { units: [{...unit, batches, meals, sensor}], loose: [batches in no unit] }
+// meals: the number of meals in the meal batches inside
 export function contents({ units, batches, devices = [] }) {
   const byCode = new Map(units.map((u) => [u.code, { ...u, batches: [], meals: 0, sensor: devices.find((d) => d.device === u.device) ?? null }]));
   const loose = [];
@@ -172,7 +242,7 @@ export function contents({ units, batches, devices = [] }) {
     const u = b.container && byCode.get(b.container);
     if (u) {
       u.batches.push(b);
-      u.meals += b.quantity ?? 0;
+      if (b.stage === "meal" || !b.stage) u.meals += b.quantity ?? 0;
     } else loose.push(b);
   }
   const order = Object.fromEntries(UNIT_KINDS.map(([k], i) => [k, i]));
@@ -219,11 +289,11 @@ const csvCell = (v) => {
 
 export function historyCsv(batch, stays, unitName, temps = {}) {
   const iso = (ts) => (ts ? new Date(ts * 1000).toISOString() : "");
-  const rows = [["batch", "meal", "from", "to", "unit_code", "unit", "minutes", "scanned_by", "readings", "min_c", "avg_c", "max_c", "readings_outside_limits"]];
+  const rows = [["batch", "name", "from", "to", "unit_code", "unit", "minutes", "scanned_by", "readings", "min_c", "avg_c", "max_c", "readings_outside_limits"]];
   for (const s of stays) {
     const t = temps[s.id] ?? {};
     const end = s.to ?? Date.now() / 1000;
-    rows.push([batch.code, batch.meal, iso(s.from), iso(s.to), s.unit ?? "", s.unit ? unitName(s.unit) : "not in a unit", Math.round((end - s.from) / 60), s.by, t.n ?? "", t.n ? t.min.toFixed(1) : "", t.n ? t.avg.toFixed(1) : "", t.n ? t.max.toFixed(1) : "", t.n ? t.outside : ""]);
+    rows.push([batch.code, batch.name, iso(s.from), iso(s.to), s.unit ?? "", s.unit ? unitName(s.unit) : "not in a unit", Math.round((end - s.from) / 60), s.by, t.n ?? "", t.n ? t.min.toFixed(1) : "", t.n ? t.avg.toFixed(1) : "", t.n ? t.max.toFixed(1) : "", t.n ? t.outside : ""]);
   }
   return rows.map((r) => r.map(csvCell).join(",")).join("\n");
 }

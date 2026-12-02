@@ -43,11 +43,8 @@ temperature comes from the sensor of the unit it is in.
 | **Home** | "Is everything OK?" Attention banner with a button per problem (one green line when all is fine), 4 summary tiles, where meals are now (Kitchen → Cold storage → Truck → Aircraft), **batches in each unit (live)** when the backend has units registered, storage at a glance |
 | **Alerts** | One list: Act now → Check soon → Info, then Handled and Resolved (folded). Similar alerts are grouped. Each opens a side panel: what happened, last-hour chart, affected meals, what to do, **Mark as fixed** (with Undo). New alerts wait behind a "N new alerts · Show" pill |
 | **Find a meal** | Scan or type a batch code. Header card (status, location, temperature, expiry countdown, flight), journey timeline with problems where they happened, temperature chart with the safe range shaded |
-| **Batches** | Shared list pattern: search, Status / Where / Flight filters as removable chips, saved views, sortable columns, row side panel, select rows → Export |
-| **Storage** | Trolleys, trucks and cold rooms: summary stats, unit table (columns chosen in **Customize view**), side panel with unit / sensor / period pickers and category tabs |
-| **Batch tracking** | Live from the backend: which batch is in which truck, trolley, fridge or cold room (with the unit's sensor temperature if one is linked), batches in no unit, the latest scans (from → to, who, when), and **Batch history**: pick a batch (search by code, meal or flight) to see its whole journey — registered, every unit it was in, from when to when, who scanned it, and the temperature during each stay when the unit has a sensor (min / average / max, readings outside the live USL/LSL), with a CSV download. Batch codes and scans elsewhere on the page link to it. **Manage** (admins sign in): add units and batches, print their QR labels, link a unit to a sensor, take a unit out of service / close a batch, add data logger accounts, reset passwords |
-| **Scanner** (`#/scan`, phone) | For data loggers, outside the dashboard. Sign in, scan a batch label and a unit label (either order) with the phone camera, or type the code; confirm. A batch already in a unit is **moved** (shown in amber: "Move B-1042 from Truck T-07 → Trolley C-104"). Keeps the unit for loading several batches; can take a batch out of its unit. Camera needs https:// (or localhost) |
-| **Flights** | Departures with Ready / Not ready / Preparing and a checklist per flight |
+| **Batch tracking** | Live from the backend, for the three stages of the process flow: **ingredient lot** (from a supplier) → **production batch** (a dish cooked from lots) → **meal batch** (meals assembled from production batches, for a flight). Tabs: **Storage** (each truck, trolley, fridge and cold room with its sensor temperature and what is inside, filter by type, batches in no unit); **Batches** (every batch of every stage: filter by stage, search, made from / used in, where now, use-by; batches with nothing linked are flagged "not traceable"); **Flights** (meal batches per flight: meals, how many are on a trolley or truck, expired or untraceable ones, ingredient lots used); **Trace** (one batch: *Made from* back to the ingredient lots and suppliers, *Went into* forward to the meal batches and flights, i.e. what a recall would hit, and *Where it has been*: every unit, from when to when, who scanned it and the temperature there, with a CSV); **Latest scans**; **Manage** (admins sign in; sub-tabs Batches / Units / Accounts: register batches, link inputs to a batch registered without them, print QR labels, link a unit to a sensor, close batches, take units out of service, data logger accounts) |
+| **Scanner** (`#/scan`, phone) | For data loggers, outside the dashboard. Sign in, then **Move a batch**: scan a batch label and a unit label (either order) with the phone camera, or type the code; confirm. A batch already in a unit is **moved** (shown in amber: "Move M-1042 from Truck T-07 → Trolley C-104"). Keeps the unit for loading several batches; can take a batch out of its unit. Or **New batch**: pick the stage, scan the labels of what went in (ingredient lots for a production batch, production batches for a meal batch; wrong stage, closed or unknown codes are refused with a message), optionally type the amount used, fill in the name, quantity, supplier or flight and use-by; then **Print label** and **Put it in a unit**. The code is suggested (L-5, P-3, M-12). Camera needs https:// (or localhost) |
 | **Control chart** | Temperature control chart per location and sensor, from the **live backend** (current format: one sensor per device, from `/api/readings`; opens on **All time** since live data is sparse) or the **best case** simulated data: readings with the centre line (CL), control limits (UCL / LCL, calculated from the sensor's data) and specification limits (USL / LSL, the fixed safety limits). Flags readings outside the limits, 6 rising or falling readings in a row (trend) and 8 on one side of CL (shift), with an alert history and a table of all sensors |
 | **Devices** | Sensor box health: signal (bars + words, **?** explains dBm), power ("Plugged in" / "On battery"), memory card, firmware, missing messages |
 | **Sensor readings** | What the sensor units send, in two versions: **Current backend format** (device, temperature, humidity, live from the backend API, or simulated in the same shape when it isn't running) and **Best case** (the full JSON message the dashboard was designed for, each one viewable as JSON), plus a field-by-field comparison |
@@ -59,6 +56,9 @@ amber, Act now ! red, No signal ◌ grey) and status colors are used for nothing
 Inter with JetBrains Mono for codes; tabular numbers; 44 px targets (56 px in large/tablet mode); one primary
 button per view; plain sentences with the next step; relative times with the exact time on hover.
 
+Navigation has 9 pages (DESIGN.md's limit): Batches, Storage and Flights became tabs of Batch tracking. Their old
+simulated pages still open from the simulated alerts and Home tiles, with a note linking to the real tab.
+
 Screen sizes: full side nav from 1440 px, icons only below that, and below 1024 px a bottom bar (Home, Alerts,
 Find, Tracking) with **More** for every other page. Every page works on a phone; below 768 px table rows become
 cards (label: value) with a **Sort by** menu in place of the column headers.
@@ -66,8 +66,7 @@ cards (label: value) with a **Sort by** menu in place of the column headers.
 Also: top-bar search that accepts barcode scans from anywhere (green flash + beep, or a red message);
 keyboard shortcuts `/` search, `A` alerts, `J`/`K` rows, `Esc` close, `?` help; "Show as table" under every
 chart; skeleton loading; a 3-step optional tour; a wall screen (dark, Home and Alerts every 20 s, full-width red
-bar for Act-now problems). Screen sizes: ≥1440 px full side nav, 1024–1439 icons only, 768–1023 bottom tab
-bar with large text, under 768 Alerts and Find only.
+bar for Act-now problems).
 
 ## Assistant (chatbot)
 
@@ -217,7 +216,10 @@ src/
   components/ControlChart.jsx  the control chart
   components/QrScanner.jsx     camera QR reader (BarcodeDetector, or jsQR loaded on demand)
   components/SignIn.jsx        sign-in form (scanner and Manage)
-  pages/                 Home, Alerts, Find, Batches, Storage (also Devices), Flights, Control, Readings,
+  components/BatchForm.jsx     register a batch of any stage with its inputs (scanner and Manage)
+  components/ExpiryInput.jsx   use-by date picker with +4 h / +6 h ... buttons
+  pages/                 Home, Alerts, Find, Batches / Storage / Flights (old simulated pages, not in the nav;
+                         Storage is also Devices), Control, Readings,
                          Tracking, Scan (phone page, rendered without the dashboard), Reports, Settings
 server/
   chatPlugin.js          POST /api/chat → Claude (dev and preview servers)
@@ -228,5 +230,7 @@ server/
 Sign-in for the dashboard itself (only the Scanner and Batch tracking → Manage have accounts), roles beyond data logger / admin (the user menu, "I'm on it" ownership, operator vs supervisor buttons and the
 per-station operator screen wait for that plan), the site switcher, actions that change data (Move, Hold,
 New batch, Release: they need the backend), Arabic / right-to-left, escalation to the food safety manager,
-scheduled reports, and linking the live batch tracking to the simulated batches and flights. "Mark as fixed" is saved in the
+scheduled reports, flight departure times (the backend only knows the flight number), stock levels (amounts
+used are recorded but not subtracted), removing a wrong input link, and linking the live batch tracking to the
+simulated batches and flights on Home, Alerts and Find. "Mark as fixed" is saved in the
 browser only.

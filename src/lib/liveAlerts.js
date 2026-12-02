@@ -43,7 +43,7 @@ export function liveAlerts({ devices = [], readings = [], units = [], batches = 
     const fitted = withContents.filter((u) => u.device === d.device);
     const place = fitted.length ? fitted.map((u) => u.name).join(", ") : `Sensor ${d.device}`;
     const inside = fitted.flatMap((u) => u.batches.map((b) => ({ ...b, unitName: u.name })));
-    const meals = inside.reduce((n, b) => n + (b.quantity ?? 0), 0);
+    const meals = fitted.reduce((n, u) => n + u.meals, 0);
     const insideText = inside.length ? ` · ${inside.length} ${inside.length === 1 ? "batch" : "batches"} inside` : "";
     const hist = (byDevice.get(d.device) ?? []).sort((a, b) => a.ts - b.ts);
     const last = tsOf(d.last_seen);
@@ -72,7 +72,7 @@ export function liveAlerts({ devices = [], readings = [], units = [], batches = 
         sentence: `${place} has sent no data for ${fmtSpan(quiet)}${insideText}`,
         detail: `Sensor ${d.device} last reported ${d.temperature?.toFixed(1)} °C.${interval ? ` It usually reports every ${fmtSpan(interval)}.` : ""}`,
         since: last,
-        steps: ["Check the sensor is switched on and connected to Wi-Fi", inside.length ? "Check the meals' temperature by hand until data comes back" : "Data will appear again when it reconnects"],
+        steps: ["Check the sensor is switched on and connected to Wi-Fi", inside.length ? "Check the food's temperature by hand until data comes back" : "Data will appear again when it reconnects"],
       });
       continue; // its last temperature is old news
     }
@@ -98,8 +98,8 @@ export function liveAlerts({ devices = [], readings = [], units = [], batches = 
       detail: `Sensor ${d.device}. Specification limits ${spec.lsl}–${spec.usl} °C (set on the Control chart page).${meals ? ` ${meals} meals inside.` : ""}`,
       since,
       steps: warm
-        ? [`Move the meals to a unit that is within ${spec.lsl}–${spec.usl} °C`, "Check the door is closed and the cooling is running", "Ask QA whether the meals must be put on hold"]
-        : ["Check the cooling setting: the meals may freeze", "Ask QA whether the meals are still usable"],
+        ? [`Move the food to a unit that is within ${spec.lsl}–${spec.usl} °C`, "Check the door is closed and the cooling is running", "Ask QA whether the batches inside must be put on hold"]
+        : ["Check the cooling setting: the food may freeze", "Ask QA whether the batches inside are still usable"],
     });
   }
   return out;

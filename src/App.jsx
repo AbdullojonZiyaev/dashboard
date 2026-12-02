@@ -10,7 +10,7 @@ import { unitStatus } from "./lib/describe.js";
 import { fmtTime, plural } from "./lib/format.js";
 import { loadView, saveView } from "./lib/view.js";
 import { usePref } from "./lib/prefs.js";
-import { navigate, useRoute } from "./lib/router.js";
+import { buildHash, navigate, useRoute } from "./lib/router.js";
 import { buildSnapshot } from "./lib/assistant.js";
 import { RANGES } from "./components/UnitDetail.jsx";
 import { SideNav, TopBar } from "./components/Shell.jsx";
@@ -29,6 +29,8 @@ import Control from "./pages/Control.jsx";
 import Readings from "./pages/Readings.jsx";
 import Tracking from "./pages/Tracking.jsx";
 
+// Old simulated pages, no longer in the nav: the Batch tracking tab with the real data
+const SIMULATED_TAB = { batches: "batches", storage: "units", flights: "flights" };
 const PAGES = { home: Home, alerts: Alerts, find: Find, batches: Batches, storage: Storage, devices: Storage, flights: Flights, control: Control, readings: Readings, tracking: Tracking, reports: Reports, settings: Settings };
 const RAW_KEEP = 400;
 const isTyping = () => /INPUT|SELECT|TEXTAREA/.test(document.activeElement?.tagName ?? "");
@@ -330,6 +332,12 @@ export default function App() {
       )}
       <SideNav page={route.page} go={(p) => navigate(p)} badge={bellAlerts.length} />
       <main id="main" className="content" tabIndex={-1}>
+        {SIMULATED_TAB[route.page] && (
+          <p className="notice sim-note">
+            Simulated example data, opened from a simulated alert.{" "}
+            <a href={buildHash("tracking", null, { v: SIMULATED_TAB[route.page] })}>See the real {route.page} in Batch tracking</a>
+          </p>
+        )}
         <Page key={route.page} ctx={ctx} devicesPage={route.page === "devices"} />
       </main>
 

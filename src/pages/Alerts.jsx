@@ -8,6 +8,7 @@ import { EmptyState, SidePanel, Skeleton } from "../components/UI.jsx";
 import TempChart, { SERIES } from "../components/TempChart.jsx";
 import { BACKEND_SENSOR } from "../lib/backend.js";
 import { sensorLabel } from "../lib/alerts.js";
+import { fmtQty } from "../lib/tracking.js";
 
 const NO_GROUP = new Set(["temp", "expired", "packing", "door", "expiring"]);
 const FIXES = ["Moved the meals", "Closed the door", "Checked the temperature by hand", "Replaced or charged the battery", "Restarted or fixed the unit", "Discarded the batch", "Something else"];
@@ -224,8 +225,8 @@ function AlertDetail({ a, ctx }) {
               <li key={b.code}>
                 <button className="row-link" onClick={() => ctx.go("tracking", null, { v: "history", batch: b.code })}>
                   <span>
-                    {b.meal}
-                    {b.quantity ? ` · ${b.quantity} meals` : ""}
+                    {b.name}
+                    {fmtQty(b) ? ` · ${fmtQty(b)}` : ""}
                   </span>
                   <Code>{b.code}</Code>
                   <span className="muted small">

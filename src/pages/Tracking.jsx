@@ -1,42 +1,81 @@
-import { useEffect, useState } from "react";
-import { ArrowRight, Download, Printer, QrCode, Search, Smartphone } from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
+import { AlertTriangle, ArrowRight, Download, Link2, Plane, Printer, QrCode, Search, Smartphone } from "lucide-react";
 import { useLiveSpec } from "../lib/backend.js";
 import { fmtAgo, fmtDateTime, fmtNum, fmtSpan, fmtTime, plural } from "../lib/format.js";
 import { downloadBlob } from "../lib/export.js";
 import { buildHash, setParams } from "../lib/router.js";
 import { batchLabel, printLabels, unitLabel } from "../lib/labels.js";
-import { UNIT_KINDS, api, batchStays, cleanCode, contents, historyCsv, isCode, kindLabel, stayTemps, tsOf, useSession, useTracking } from "../lib/tracking.js";
+import {
+  INPUT_STAGE,
+  STAGES,
+  UNIT_KINDS,
+  api,
+  batchStays,
+  byFlight,
+  cleanCode,
+  contents,
+  fmtQty,
+  historyCsv,
+  isCode,
+  kindLabel,
+  missingInputs,
+  stageOf,
+  stayTemps,
+  traceBack,
+  traceForward,
+  treeBatches,
+  tsOf,
+  useSession,
+  useTracking,
+} from "../lib/tracking.js";
+import BatchForm, { InputsPicker } from "../components/BatchForm.jsx";
 import DataTable from "../components/DataTable.jsx";
 import SignIn from "../components/SignIn.jsx";
 import { Segmented, Skeleton } from "../components/UI.jsx";
 
 const VIEWS = [
-  ["contents", "In each unit"],
+  ["units", "Storage"],
+  ["batches", "Batches"],
+  ["flights", "Flights"],
+  ["history", "Trace"],
   ["moves", "Latest scans"],
-  ["history", "Batch history"],
   ["manage", "Manage"],
 ];
 const scanUrl = () => `${location.origin}${location.pathname}#/scan`;
+export const historyHref = (code) => buildHash("tracking", null, { v: "history", batch: code });
 
-// Live batch tracking from the backend: what data loggers scanned into which unit
+// Live batch tracking from the backend: the three stages (ingredient lot -> production batch ->
+// meal batch), what each was made from, and which unit each one is in, as scanned by the data loggers.
 export default function Tracking({ ctx }) {
   const { route } = ctx;
-  const v = VIEWS.some(([k]) => k === route.params.v) ? route.params.v : "contents";
+  const v = VIEWS.some(([k]) => k === route.params.v) ? route.params.v : "units";
   const data = useTracking(true, 5000);
+  const View = { units: Contents, batches: BatchList, flights: Flights, history: History, moves: Moves }[v];
 
   return (
     <div className="page">
       <div className="page-head">
         <div>
           <h1>Batch tracking</h1>
-          <p className="muted">Which batch is in which truck, trolley or fridge, as scanned by the data loggers. Live from the backend, refreshed every 5 s.</p>
+          <p className="muted">Ingredient lots, production batches and meal batches: what each was made from, where it is now and which flight it goes on. Live from the backend.</p>
         </div>
         <a className="btn btn-secondary" href="#/scan" target="_blank" rel="noopener">
           <Smartphone size={18} /> Open the scanner
         </a>
       </div>
-      <Segmented label="View" options={VIEWS} value={v} onChange={(k) => setParams(route, { v: k === "contents" ? null : k })} />
-      {v === "manage" ? <Manage data={data} /> : data.status === "checking" ? <Skeleton tiles={4} rows={4} /> : data.status === "offline" && !data.at ? <Offline data={data} /> : v === "moves" ? <Moves data={data} route={route} /> : v === "history" ? <History data={data} route={route} /> : <Contents data={data} />}
+      <Segmented label="View" options={VIEWS} value={v} onChange={(k) => setParams(route, { v: k === "units" ? null : k, batch: k === "history" ? route.params.batch : null, m: null, stage: null, kind: null, f: null })} />
+      {v === "manage" ? (
+        <Manage data={data} route={route} />
+      ) : data.status === "checking" ? (
+        <Skeleton tiles={4} rows={4} />
+      ) : data.status === "offline" && !data.at ? (
+        <Offline data={data} />
+      ) : (
+        <>
+          {data.status === "offline" && <Offline data={data} />}
+          <View data={data} route={route} />
+        </>
+      )}
     </div>
   );
 }
@@ -49,35 +88,71 @@ function Offline({ data }) {
   );
 }
 
-function Contents({ data }) {
+export function StageTag({ stage }) {
+  return <span className={`stage-tag stage-${stage ?? "meal"}`}>{stageOf(stage).short}</span>;
+}
+
+function NotLinked({ b }) {
+  return missingInputs(b) ? (
+    <span className="tone-bad small not-linked" title={`No ${stageOf(INPUT_STAGE[b.stage]).plural.toLowerCase()} linked: it can't be traced back`}>
+      <AlertTriangle size={13} aria-hidden="true" /> not traceable
+    </span>
+  ) : null;
+}
+
+const unitNamer = (units) => {
+  const names = Object.fromEntries(units.map((u) => [u.code, u.name]));
+  return (c) => (c ? (names[c] ?? c) : null);
+};
+
+function Expiry({ b, now }) {
+  const at = tsOf(b.expires_at);
+  if (!at) return <span className="muted">–</span>;
+  const left = at - now;
+  return (
+    <span className={left < 0 ? "tone-bad" : left < 6 * 3600 ? "tone-warn" : ""} title={fmtDateTime(at)}>
+      {left < 0 ? `expired ${fmtSpan(-left)} ago` : `in ${fmtSpan(left)}`}
+    </span>
+  );
+}
+
+// ---------- Storage: each unit with its sensor and what is inside ----------
+
+function Contents({ data, route }) {
   const [liveSpec] = useLiveSpec();
   const { units, loose } = contents(data);
+  const [allLoose, setAllLoose] = useState(false);
+  const kind = route.params.kind ?? "all";
+  const kinds = UNIT_KINDS.filter(([k]) => units.some((u) => u.kind === k));
+  const shown = kind === "all" ? units : units.filter((u) => u.kind === kind);
   const inUnits = units.reduce((n, u) => n + u.batches.length, 0);
+  const hot = units.filter((u) => Number.isFinite(u.sensor?.temperature) && (u.sensor.temperature > liveSpec.usl || u.sensor.temperature < liveSpec.lsl));
   const lastScan = data.moves[0];
   const now = Date.now() / 1000;
 
-  if (!data.units.length && !data.batches.length)
+  if (!data.units.length && !data.allBatches.length)
     return (
       <p className="notice">
-        Nothing registered yet. An admin adds the units and batches under <strong>Manage</strong> and prints their QR labels; data loggers then scan them with the scanner page on their phone.
+        Nothing registered yet. An admin adds the units under <strong>Manage</strong> and prints their QR labels; data loggers then register batches and scan them into units with the scanner page on their phone.
       </p>
     );
 
   return (
     <>
-      {data.status === "offline" && <Offline data={data} />}
       <section className="stats-row" aria-label="Summary">
         <div className="stat">
           <span className="stat-label">Units</span>
           <span className="stat-value">{units.length}</span>
         </div>
+        <div className={`stat ${hot.length ? "stat-warn" : ""}`}>
+          <span className="stat-label">
+            Outside {liveSpec.lsl}–{liveSpec.usl} °C
+          </span>
+          <span className="stat-value">{hot.length}</span>
+        </div>
         <div className="stat">
           <span className="stat-label">Batches in a unit</span>
           <span className="stat-value">{inUnits}</span>
-        </div>
-        <div className={`stat ${loose.length ? "stat-warn" : ""}`}>
-          <span className="stat-label">Not in any unit</span>
-          <span className="stat-value">{loose.length}</span>
         </div>
         <div className="stat">
           <span className="stat-label">Last scan{lastScan ? ` · ${lastScan.assigned_by}` : ""}</span>
@@ -85,21 +160,36 @@ function Contents({ data }) {
         </div>
       </section>
 
+      {kinds.length > 1 && (
+        <Segmented
+          label="Type of unit"
+          options={[["all", "All"], ...kinds.map(([k, l]) => [k, `${l}s (${units.filter((u) => u.kind === k).length})`])]}
+          value={kind}
+          onChange={(k) => setParams(route, { kind: k === "all" ? null : k }, { replace: true })}
+        />
+      )}
+
       <div className="unit-grid">
-        {units.map((u) => (
+        {shown.map((u) => (
           <UnitCard key={u.code} u={u} spec={liveSpec} now={now} />
         ))}
+        {!shown.length && <p className="muted">No units of this type.</p>}
       </div>
 
       {loose.length > 0 && (
         <section className="card">
-          <h2>Not in any unit</h2>
+          <h2>Not in any unit ({loose.length})</h2>
           <p className="muted small">Registered but not scanned into a unit yet, or taken out.</p>
           <ul className="unit-batches">
-            {loose.map((b) => (
+            {(allLoose ? loose : loose.slice(0, 6)).map((b) => (
               <BatchLine key={b.code} b={b} />
             ))}
           </ul>
+          {loose.length > 6 && (
+            <button className="btn btn-quiet btn-sm" onClick={() => setAllLoose(!allLoose)}>
+              {allLoose ? "Show fewer" : `Show all ${loose.length}`}
+            </button>
+          )}
         </section>
       )}
     </>
@@ -109,6 +199,7 @@ function Contents({ data }) {
 export function UnitCard({ u, spec, now, compact }) {
   const t = u.sensor?.temperature;
   const bad = Number.isFinite(t) && spec && (t > spec.usl || t < spec.lsl);
+  const counts = STAGES.map((s) => [s, u.batches.filter((b) => (b.stage ?? "meal") === s.key).length]).filter(([, n]) => n);
   return (
     <section className={`card unit-card ${bad ? "unit-bad" : ""}`} aria-label={u.name}>
       <div className="unit-top">
@@ -127,7 +218,16 @@ export function UnitCard({ u, spec, now, compact }) {
           <span className="muted small">{u.device ? `sensor ${u.device}: no data` : "no sensor"}</span>
         )}
       </div>
-      <p className="unit-sum">{u.batches.length ? `${plural(u.batches.length, "batch", "batches")}${u.meals ? ` · ${u.meals} meals` : ""}` : <span className="muted">Empty</span>}</p>
+      <p className="unit-sum">
+        {u.batches.length ? (
+          <>
+            {counts.map(([s, n]) => `${n} ${n === 1 ? s.label.toLowerCase() : s.plural.toLowerCase()}`).join(" · ")}
+            {u.meals ? ` · ${u.meals} meals` : ""}
+          </>
+        ) : (
+          <span className="muted">Empty</span>
+        )}
+      </p>
       {compact && u.batches.length > 0 && <p className="muted small unit-codes">{u.batches.map((b) => b.code).join(", ")}</p>}
       {!compact && u.batches.length > 0 && (
         <ul className="unit-batches">
@@ -144,12 +244,13 @@ function BatchLine({ b }) {
   return (
     <li>
       <span>
-        <a className="code code-link" href={historyHref(b.code)} title="Batch history">
+        <StageTag stage={b.stage} />{" "}
+        <a className="code code-link" href={historyHref(b.code)} title="Trace this batch">
           {b.code}
         </a>{" "}
-        {b.meal}
-        {b.quantity ? <span className="muted"> · {b.quantity}</span> : null}
-        {b.flight ? <span className="muted"> · {b.flight}</span> : null}
+        {b.name}
+        {fmtQty(b) ? <span className="muted"> · {fmtQty(b)}</span> : null}
+        {b.flight ? <span className="muted"> · {b.flight}</span> : null} <NotLinked b={b} />
       </span>
       {b.assigned_at && (
         <span className="muted small">
@@ -160,15 +261,153 @@ function BatchLine({ b }) {
   );
 }
 
-const historyHref = (code) => buildHash("tracking", null, { v: "history", batch: code });
+// ---------- Batches: every batch of every stage ----------
+
+function BatchList({ data, route }) {
+  const p = route.params;
+  const stage = STAGES.some((s) => s.key === p.stage) ? p.stage : "all";
+  const [closed, setClosed] = useState(false);
+  const [q, setQ] = useState("");
+  const unitName = unitNamer(data.units);
+  const now = Date.now() / 1000;
+  const pool = closed ? data.allBatches : data.batches;
+  const s = q.trim().toLowerCase();
+  const rows = pool.filter((b) => (stage === "all" || b.stage === stage) && (!s || [b.code, b.name, b.flight, b.supplier, b.supplier_lot].some((x) => (x ?? "").toLowerCase().includes(s))));
+  const count = (k) => pool.filter((b) => b.stage === k).length;
+  const unlinked = data.batches.filter(missingInputs);
+
+  const columns = [
+    { key: "code", label: "Code", render: (b) => <span className="code">{b.code}</span>, sort: (b) => b.code },
+    { key: "stage", label: "Stage", render: (b) => <StageTag stage={b.stage} />, sort: (b) => STAGES.findIndex((x) => x.key === b.stage) },
+    { key: "name", label: "Name", render: (b) => b.name, sort: (b) => b.name },
+    { key: "qty", label: "Quantity", align: "right", render: (b) => fmtQty(b) || "–", sort: (b) => b.quantity },
+    {
+      key: "from",
+      label: "Made from",
+      render: (b) => (missingInputs(b) ? <NotLinked b={b} /> : b.inputs?.length ? b.inputs.map((i) => i.code).join(", ") : b.stage === "ingredient" && b.supplier ? <span className="muted">{b.supplier}</span> : "–"),
+    },
+    { key: "used", label: "Used in", render: (b) => (b.used_in?.length ? b.used_in.join(", ") : b.flight ? <span className="muted">flight {b.flight}</span> : "–") },
+    { key: "where", label: "Now in", render: (b) => (!b.active ? <span className="muted">closed</span> : (unitName(b.container) ?? <span className="muted">no unit</span>)), sort: (b) => unitName(b.container) ?? "" },
+    { key: "exp", label: "Use by", render: (b) => <Expiry b={b} now={now} />, sort: (b) => b.expires_at ?? "9" },
+    { key: "made", label: "Registered", render: (b) => fmtDateTime(tsOf(b.created_at)), sort: (b) => b.created_at },
+  ];
+
+  return (
+    <>
+      {unlinked.length > 0 && (
+        <p className="notice notice-warning">
+          <AlertTriangle size={18} aria-hidden="true" />
+          <span>
+            {plural(unlinked.length, "batch", "batches")} can't be traced back because nothing is linked to {unlinked.length === 1 ? "it" : "them"}:{" "}
+            {unlinked
+              .slice(0, 6)
+              .map((b) => b.code)
+              .join(", ")}
+            {unlinked.length > 6 ? "…" : ""}. Link the inputs under Manage → Batches.
+          </span>
+        </p>
+      )}
+      <div className="list-tools">
+        <Segmented label="Stage" options={[["all", `All (${pool.length})`], ...STAGES.map((x) => [x.key, `${x.plural} (${count(x.key)})`])]} value={stage} onChange={(k) => setParams(route, { stage: k === "all" ? null : k }, { replace: true })} />
+        <label className="history-search list-search">
+          <Search size={18} aria-hidden="true" />
+          <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Code, name, flight or supplier" aria-label="Search batches" />
+        </label>
+        <label className="check">
+          <input type="checkbox" checked={closed} onChange={(e) => setClosed(e.target.checked)} /> Show closed
+        </label>
+      </div>
+      <section className="card flush">
+        <DataTable
+          label="Batches"
+          columns={columns}
+          rows={rows}
+          rowKey={(b) => b.code}
+          rowClass={(b) => (b.active ? "" : "row-off")}
+          keyboard={false}
+          onOpen={(b) => setParams(route, { v: "history", batch: b.code, stage: null })}
+          defaultSort={{ key: "made", dir: "desc" }}
+          empty={s ? `No batch matches “${q}”.` : "No batches of this stage yet."}
+        />
+        <p className="muted small padded">Click a batch to trace it: what it was made from, what it went into and where it has been.</p>
+      </section>
+    </>
+  );
+}
+
+// ---------- Flights: meal batches by flight ----------
+
+const LOADED = new Set(["trolley", "truck"]);
+
+function Flights({ data }) {
+  const now = Date.now() / 1000;
+  const unitOf = (c) => data.units.find((u) => u.code === c);
+  const byCode = useMemo(() => new Map(data.allBatches.map((b) => [b.code, b])), [data.allBatches]);
+  const groups = byFlight(data.batches);
+
+  if (!groups.length) return <p className="notice">No meal batches yet. Meal batches are registered on the scanner page (or under Manage) with the flight they are for.</p>;
+
+  return (
+    <div className="flight-grid">
+      {groups.map((g) => {
+        const loaded = g.batches.filter((b) => LOADED.has(unitOf(b.container)?.kind));
+        const expired = g.batches.filter((b) => tsOf(b.expires_at) && tsOf(b.expires_at) < now);
+        const unlinked = g.batches.filter(missingInputs);
+        const lots = new Set(g.batches.flatMap((b) => treeBatches(traceBack(b.code, byCode)).filter((n) => n.batch?.stage === "ingredient").map((n) => n.code)));
+        const status = expired.length ? ["bad", "Expired meals"] : loaded.length < g.batches.length ? ["warn", `${g.batches.length - loaded.length} not loaded`] : unlinked.length ? ["warn", "Not fully traceable"] : ["ok", "Loaded"];
+        return (
+          <section key={g.flight ?? "-"} className="card flight-card" aria-label={g.flight ? `Flight ${g.flight}` : "No flight"}>
+            <div className="card-head">
+              <h2>
+                <Plane size={18} aria-hidden="true" /> {g.flight ?? "No flight set"}
+              </h2>
+              {g.flight && <span className={`pill pill-${status[0]}`}>{status[1]}</span>}
+            </div>
+            <p className="unit-sum">
+              {plural(g.batches.length, "meal batch", "meal batches")}
+              {g.meals ? ` · ${g.meals} meals` : ""} · {loaded.length} of {g.batches.length} on a trolley or truck
+            </p>
+            <p className="muted small">Made with {plural(lots.size, "ingredient lot")}.</p>
+            <ul className="unit-batches">
+              {g.batches.map((b) => (
+                <li key={b.code}>
+                  <span>
+                    <a className="code code-link" href={historyHref(b.code)}>
+                      {b.code}
+                    </a>{" "}
+                    {b.name}
+                    {fmtQty(b) ? <span className="muted"> · {fmtQty(b)}</span> : null} <NotLinked b={b} />
+                  </span>
+                  <span className="muted small">
+                    {b.container ? `in ${unitOf(b.container)?.name ?? b.container}` : "not in a unit"} · use by <Expiry b={b} now={now} />
+                  </span>
+                </li>
+              ))}
+            </ul>
+          </section>
+        );
+      })}
+    </div>
+  );
+}
+
+// ---------- Latest scans ----------
 
 function Moves({ data, route }) {
-  const names = Object.fromEntries(data.units.map((u) => [u.code, u.name]));
-  const name = (c) => (c ? (names[c] ?? c) : "–");
+  const name = unitNamer(data.units);
   const columns = [
     { key: "at", label: "Time", render: (m) => fmtDateTime(tsOf(m.assigned_at)), sort: (m) => m.assigned_at },
-    { key: "batch", label: "Batch", render: (m) => <span className="code">{m.batch}</span>, sort: (m) => m.batch },
-    { key: "meal", label: "Meal", render: (m) => m.meal },
+    {
+      key: "batch",
+      label: "Batch",
+      render: (m) => (
+        <span>
+          <StageTag stage={m.stage} /> <span className="code">{m.batch}</span>
+        </span>
+      ),
+      sort: (m) => m.batch,
+    },
+    { key: "name", label: "Name", render: (m) => m.name },
     {
       key: "move",
       label: "Move",
@@ -183,12 +422,12 @@ function Moves({ data, route }) {
   return (
     <section className="card flush">
       <DataTable label="Latest scans" columns={columns} rows={data.moves} rowKey={(m) => m.id} keyboard={false} onOpen={(m) => setParams(route, { v: "history", batch: m.batch })} defaultSort={{ key: "at", dir: "desc" }} empty="No scans yet." />
-      <p className="muted small padded">The 30 latest scans. Click one to see that batch's whole history.</p>
+      <p className="muted small padded">The 30 latest scans. Click one to trace that batch.</p>
     </section>
   );
 }
 
-// ---------- Batch history: every move of one batch ----------
+// ---------- Trace: one batch's inputs, outputs and moves ----------
 
 function usePoll(fn, deps, ms = 10000) {
   const [state, setState] = useState({ data: null, error: null });
@@ -207,17 +446,18 @@ function usePoll(fn, deps, ms = 10000) {
 
 function History({ data, route }) {
   const code = route.params.batch ? cleanCode(route.params.batch) : null;
-  // Closed batches and out-of-service units too: history covers them
-  const all = usePoll(() => Promise.all([api("/api/batches?include_inactive=true"), api("/api/containers?include_inactive=true")]), [], 15000);
-  const [batches, units] = all.data ?? [data.batches, data.units];
+  // Out-of-service units too: old stays were in them
+  const allUnits = usePoll(() => api("/api/containers?include_inactive=true"), [], 30000);
+  const units = allUnits.data ?? data.units;
+  const batches = data.allBatches;
   const batch = code ? batches.find((b) => b.code === code) : null;
 
   return (
     <>
       <BatchPicker batches={batches} units={units} value={code} onPick={(c) => setParams(route, { batch: c })} />
-      {code && !batch && all.data && <p className="notice notice-warning">No batch {code} is registered.</p>}
-      {batch && <BatchJourney key={batch.code} batch={batch} units={units} />}
-      {!code && <p className="muted">Pick a batch to see everywhere it has been: each unit, when it went in and out, who scanned it and the temperature while it was there.</p>}
+      {code && !batch && <p className="notice notice-warning">No batch {code} is registered.</p>}
+      {batch && <BatchJourney key={batch.code} batch={batch} batches={batches} units={units} />}
+      {!code && <p className="muted">Pick a batch to trace it: back to the ingredient lots and suppliers it came from, forward to the meals and flights it went into, and every unit it has been in, with the temperature there.</p>}
     </>
   );
 }
@@ -227,7 +467,7 @@ function BatchPicker({ batches, units, value, onPick }) {
   const [open, setOpen] = useState(!value);
   const name = (c) => units.find((u) => u.code === c)?.name ?? c;
   const s = q.trim().toLowerCase();
-  const hits = batches.filter((b) => !s || b.code.toLowerCase().includes(s) || b.meal.toLowerCase().includes(s) || (b.flight ?? "").toLowerCase().includes(s)).slice(0, 12);
+  const hits = batches.filter((b) => !s || [b.code, b.name, b.flight, b.supplier, b.supplier_lot].some((x) => (x ?? "").toLowerCase().includes(s))).slice(0, 12);
   return (
     <section className="card picker-card">
       <label className="history-search">
@@ -239,7 +479,7 @@ function BatchPicker({ batches, units, value, onPick }) {
             setOpen(true);
           }}
           onFocus={() => setOpen(true)}
-          placeholder="Batch code, meal or flight"
+          placeholder="Batch code, name, flight or supplier"
           aria-label="Find a batch"
         />
       </label>
@@ -255,8 +495,10 @@ function BatchPicker({ batches, units, value, onPick }) {
                   setQ("");
                 }}
               >
-                <span className="code">{b.code}</span>
-                <span className="hit-meal">{b.meal}</span>
+                <span className="hit-code">
+                  <StageTag stage={b.stage} /> <span className="code">{b.code}</span>
+                </span>
+                <span className="hit-meal">{b.name}</span>
                 <span className="muted small">{!b.active ? "closed" : b.container ? `in ${name(b.container)}` : "not in a unit"}</span>
               </button>
             </li>
@@ -268,13 +510,48 @@ function BatchPicker({ batches, units, value, onPick }) {
   );
 }
 
-function BatchJourney({ batch, units }) {
+// Inputs (back) or outputs (forward) of a batch, as a nested list
+function TraceTree({ node, dir, unitName }) {
+  if (!node.children.length) return null;
+  return (
+    <ul className="trace-tree">
+      {node.children.map((c) => {
+        const b = c.batch;
+        const meta = [
+          dir === "back" && c.amount ? `${c.amount}${b?.quantity_unit ? ` ${b.quantity_unit}` : ""} used` : fmtQty(b),
+          b?.supplier && `from ${b.supplier}${b.supplier_lot ? ` (lot ${b.supplier_lot})` : ""}`,
+          b?.flight && `flight ${b.flight}`,
+          b && (!b.active ? "closed" : b.container ? `in ${unitName(b.container)}` : null),
+        ].filter(Boolean);
+        return (
+          <li key={c.code}>
+            <div className="trace-node">
+              {b && <StageTag stage={b.stage} />}
+              <a className="code code-link" href={historyHref(c.code)}>
+                {c.code}
+              </a>
+              <span>{b ? b.name : <span className="tone-bad">not registered</span>}</span>
+              {meta.length > 0 && <span className="muted small">{meta.join(" · ")}</span>}
+              {b && dir === "back" && <NotLinked b={b} />}
+            </div>
+            <TraceTree node={c} dir={dir} unitName={unitName} />
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
+
+function BatchJourney({ batch, batches, units }) {
   const [spec] = useLiveSpec();
   const moves = usePoll(() => api(`/api/assignments?batch=${encodeURIComponent(batch.code)}&limit=1000`), [batch.code]);
   const stays = moves.data ? batchStays(moves.data) : [];
   const unitOf = (c) => units.find((u) => u.code === c);
   const name = (c) => (c ? (unitOf(c)?.name ?? c) : "not in any unit");
   const now = Date.now() / 1000;
+  const byCode = useMemo(() => new Map(batches.map((b) => [b.code, b])), [batches]);
+  const back = traceBack(batch.code, byCode);
+  const fwd = traceForward(batch.code, byCode);
 
   // Temperature for each stay in a unit that has a sensor
   const [temps, setTemps] = useState({});
@@ -303,7 +580,19 @@ function BatchJourney({ batch, units }) {
   const totalIn = stays.filter((s) => s.unit).reduce((a, s) => a + ((s.to ?? now) - s.from), 0);
   const hot = stays.filter((s) => temps[s.id]?.outside > 0);
   const current = stays[stays.length - 1];
-  const expires = tsOf(batch.expires_at);
+
+  // Downstream (what a recall of this batch would hit) and upstream (lots and suppliers)
+  const down = treeBatches(fwd)
+    .map((n) => n.batch)
+    .filter(Boolean);
+  const meals = [...new Map(down.filter((b) => b.stage === "meal").map((b) => [b.code, b])).values()];
+  const flights = [...new Set(meals.map((b) => b.flight).filter(Boolean))].sort();
+  const up = treeBatches(back)
+    .map((n) => n.batch)
+    .filter(Boolean);
+  const lots = [...new Map(up.filter((b) => b.stage === "ingredient").map((b) => [b.code, b])).values()];
+  const suppliers = [...new Set(lots.map((b) => b.supplier).filter(Boolean))];
+  const gaps = [...new Map([batch, ...up].filter(missingInputs).map((b) => [b.code, b])).values()];
 
   const download = () => {
     const csv = historyCsv(batch, stays, name, temps);
@@ -315,32 +604,49 @@ function BatchJourney({ batch, units }) {
       <section className="card">
         <div className="card-head">
           <h2>
-            <span className="code">{batch.code}</span> {batch.meal}
+            <StageTag stage={batch.stage} /> <span className="code">{batch.code}</span> {batch.name}
           </h2>
-          <button className="btn btn-secondary btn-sm" onClick={download} disabled={!stays.length}>
-            <Download size={16} /> Download CSV
-          </button>
+          <span className="row-gap">
+            <button className="btn btn-secondary btn-sm" onClick={() => printLabels([batchLabel(batch)])}>
+              <QrCode size={16} /> Label
+            </button>
+            <button className="btn btn-secondary btn-sm" onClick={download} disabled={!stays.length}>
+              <Download size={16} /> Moves CSV
+            </button>
+          </span>
         </div>
         <dl className="facts history-facts">
           <div>
+            <dt>Stage</dt>
+            <dd>{stageOf(batch.stage).label}</dd>
+          </div>
+          <div>
             <dt>Now</dt>
-            <dd>{!batch.active ? "Closed" : current ? (current.unit ? `In ${name(current.unit)}` : "Not in any unit") : "Never scanned"}</dd>
+            <dd>{!batch.active ? "Closed" : current ? (current.unit ? `In ${name(current.unit)}` : "Not in any unit") : "Never scanned into a unit"}</dd>
           </div>
           <div>
-            <dt>Meals</dt>
-            <dd>{batch.quantity ?? "–"}</dd>
+            <dt>Quantity</dt>
+            <dd>{fmtQty(batch) || "–"}</dd>
+          </div>
+          {batch.stage === "ingredient" && (
+            <div>
+              <dt>Supplier</dt>
+              <dd>{batch.supplier ? `${batch.supplier}${batch.supplier_lot ? `, lot ${batch.supplier_lot}` : ""}` : "–"}</dd>
+            </div>
+          )}
+          {batch.stage === "meal" && (
+            <div>
+              <dt>Flight</dt>
+              <dd>{batch.flight ?? "–"}</dd>
+            </div>
+          )}
+          <div>
+            <dt>Use by</dt>
+            <dd>{batch.expires_at ? <Expiry b={batch} now={now} /> : "–"}</dd>
           </div>
           <div>
-            <dt>Flight</dt>
-            <dd>{batch.flight ?? "–"}</dd>
-          </div>
-          <div>
-            <dt>Expires</dt>
-            <dd className={expires && expires < now ? "tone-bad" : ""}>{expires ? `${fmtDateTime(expires)} (${expires < now ? "expired" : `in ${fmtSpan(expires - now)}`})` : "–"}</dd>
-          </div>
-          <div>
-            <dt>Moves</dt>
-            <dd>{stays.length}</dd>
+            <dt>Registered</dt>
+            <dd>{fmtDateTime(tsOf(batch.created_at))}</dd>
           </div>
           <div>
             <dt>Time in units</dt>
@@ -353,9 +659,54 @@ function BatchJourney({ batch, units }) {
         </dl>
       </section>
 
+      <div className="trace-cols">
+        <section className="card">
+          <h2>Made from</h2>
+          {batch.stage === "ingredient" ? (
+            <p className="muted">
+              An ingredient lot, received {batch.supplier ? `from ${batch.supplier}` : "from a supplier"}
+              {batch.supplier_lot ? ` (their lot ${batch.supplier_lot})` : ""}.
+            </p>
+          ) : (
+            <>
+              {gaps.length > 0 && (
+                <p className="notice notice-warning">
+                  <AlertTriangle size={18} aria-hidden="true" />
+                  <span>Incomplete: nothing is linked to {gaps.map((b) => b.code).join(", ")}, so ingredients may be missing from this trace.</span>
+                </p>
+              )}
+              {lots.length > 0 && (
+                <p className="unit-sum">
+                  {plural(lots.length, "ingredient lot")}
+                  {suppliers.length ? ` from ${suppliers.join(", ")}` : ""}
+                </p>
+              )}
+              <TraceTree node={back} dir="back" unitName={name} />
+            </>
+          )}
+        </section>
+        <section className="card">
+          <h2>Went into</h2>
+          {batch.stage === "meal" ? (
+            <p className="muted">{batch.flight ? `Meals for flight ${batch.flight}.` : "A meal batch; no flight set."}</p>
+          ) : !down.length ? (
+            <p className="muted">Not used in any {batch.stage === "ingredient" ? "production batch" : "meal batch"} yet.</p>
+          ) : (
+            <>
+              <p className="unit-sum">
+                {meals.length ? `${plural(meals.length, "meal batch", "meal batches")} (${meals.reduce((n, b) => n + (b.quantity_unit === "meals" ? (b.quantity ?? 0) : 0), 0)} meals)` : "No meal batches yet"}
+                {flights.length ? ` · ${flights.length === 1 ? "flight" : "flights"} ${flights.join(", ")}` : ""}
+              </p>
+              <p className="muted small">If this {stageOf(batch.stage).label.toLowerCase()} is recalled, these are the batches and flights affected.</p>
+              <TraceTree node={fwd} dir="fwd" unitName={name} />
+            </>
+          )}
+        </section>
+      </div>
+
       <section className="card">
-        <h2>Journey</h2>
-        {moves.error && <p className="notice notice-warning">Can't load the history ({moves.error}).</p>}
+        <h2>Where it has been</h2>
+        {moves.error && <p className="notice notice-warning">Can't load the moves ({moves.error}).</p>}
         {!moves.data && !moves.error && <Skeleton rows={3} />}
         <ol className="timeline history-tl">
           <li className="tl tl-info">
@@ -396,9 +747,7 @@ function BatchJourney({ batch, units }) {
                         {kindLabel(u.kind)} · {u.code}
                       </span>
                     )}
-                    <span>
-                      {s.to === null ? `for ${fmtSpan(end - s.from)} so far` : `for ${fmtSpan(end - s.from)}, until ${fmtTime(s.to)}`}
-                    </span>
+                    <span>{s.to === null ? `for ${fmtSpan(end - s.from)} so far` : `for ${fmtSpan(end - s.from)}, until ${fmtTime(s.to)}`}</span>
                   </div>
                   {s.unit && (
                     <div className={`tl-meta ${t?.outside ? "tone-bad" : ""}`}>
@@ -413,7 +762,9 @@ function BatchJourney({ batch, units }) {
                           {t.capped ? " · first 5000 only" : ""}
                         </span>
                       ) : (
-                        <span>No readings from sensor {u.device} during this time{t.error ? " (couldn't load)" : ""}</span>
+                        <span>
+                          No readings from sensor {u.device} during this time{t.error ? " (couldn't load)" : ""}
+                        </span>
                       )}
                     </div>
                   )}
@@ -430,19 +781,25 @@ function BatchJourney({ batch, units }) {
 
 // ---------- Manage (admins) ----------
 
-function Manage({ data }) {
+const MANAGE = [
+  ["batches", "Batches"],
+  ["units", "Units"],
+  ["accounts", "Accounts"],
+];
+
+function Manage({ data, route }) {
   const auth = useSession();
-  if (!auth.user) return <SignIn login={auth.login} title="Sign in as an admin" note="Admins register units and batches, print QR labels and manage the data logger accounts." />;
+  if (!auth.user) return <SignIn login={auth.login} title="Sign in as an admin" note="Admins register units and batches, link batches to what they were made from, print QR labels and manage the data logger accounts." />;
   if (auth.user.role !== "admin")
     return (
       <p className="notice notice-warning">
-        Signed in as {auth.user.name}, a data logger. Only admins can manage the lists.{" "}
+        Signed in as {auth.user.name}, a data logger. Data loggers register and move batches on the scanner page; only admins can manage the lists here.{" "}
         <button className="btn btn-quiet btn-sm" onClick={auth.logout}>
           Sign out
         </button>
       </p>
     );
-  return <AdminPanel auth={auth} data={data} />;
+  return <AdminPanel auth={auth} data={data} route={route} />;
 }
 
 function useAdminList(auth, path, tick) {
@@ -454,24 +811,19 @@ function useAdminList(auth, path, tick) {
   return { rows, error };
 }
 
-function AdminPanel({ auth, data }) {
+function AdminPanel({ auth, data, route }) {
+  const m = MANAGE.some(([k]) => k === route.params.m) ? route.params.m : "batches";
   const [tick, setTick] = useState(0);
   const [msg, setMsg] = useState(null);
-  const refresh = () => {
-    setTick((t) => t + 1);
-    data.refresh();
-  };
-  const units = useAdminList(auth, "/api/containers?include_inactive=true", tick);
-  const batches = useAdminList(auth, "/api/batches?include_inactive=true", tick);
-  const users = useAdminList(auth, "/api/users", tick);
 
-  // Run a change, show the result, reload the lists
+  // Run a change, show the result, reload the lists. Returns the result (truthy) when it worked.
   const run = async (fn, ok) => {
     try {
-      await fn();
-      setMsg({ tone: "ok", text: ok });
-      refresh();
-      return true;
+      const r = await fn();
+      setMsg({ tone: "ok", text: typeof ok === "function" ? ok(r) : ok });
+      setTick((t) => t + 1);
+      data.refresh();
+      return r ?? true;
     } catch (e) {
       setMsg({ tone: "critical", text: e.message });
       return false;
@@ -479,7 +831,145 @@ function AdminPanel({ auth, data }) {
   };
   const print = (items) => printLabels(items).catch((e) => setMsg({ tone: "critical", text: e.message }));
   const patch = (path, body, ok) => run(() => auth.call(path, { method: "PATCH", body }), ok);
+  const props = { auth, data, tick, run, print, patch };
 
+  return (
+    <>
+      <div className="manage-head">
+        <Segmented
+          label="Manage"
+          options={MANAGE}
+          value={m}
+          onChange={(k) => {
+            setMsg(null);
+            setParams(route, { m: k === "batches" ? null : k });
+          }}
+        />
+        <p className="muted small">
+          Signed in as {auth.user.name} (admin).{" "}
+          <button className="btn btn-quiet btn-sm" onClick={auth.logout}>
+            Sign out
+          </button>
+          <br />
+          Scanner for the data loggers: <span className="code">{scanUrl()}</span>
+        </p>
+      </div>
+      {msg && (
+        <p className={`notice notice-${msg.tone}`} role={msg.tone === "critical" ? "alert" : "status"}>
+          {msg.text}
+        </p>
+      )}
+      {m === "batches" ? <ManageBatches {...props} /> : m === "units" ? <ManageUnits {...props} /> : <ManageAccounts {...props} />}
+    </>
+  );
+}
+
+function ManageBatches({ data, run, print, patch, auth }) {
+  const [stage, setStage] = useState("all");
+  const [adding, setAdding] = useState(false);
+  const [linking, setLinking] = useState(null); // code of the batch getting more inputs
+  const [linkInputs, setLinkInputs] = useState([]);
+  const all = data.allBatches;
+  const rows = all.filter((b) => stage === "all" || b.stage === stage);
+  const open = rows.filter((b) => b.active);
+  const linkBatch = linking && all.find((b) => b.code === linking);
+
+  const columns = [
+    { key: "code", label: "Code", render: (b) => <span className="code">{b.code}</span>, sort: (b) => b.code },
+    { key: "stage", label: "Stage", render: (b) => <StageTag stage={b.stage} />, sort: (b) => b.stage },
+    { key: "name", label: "Name", render: (b) => b.name, sort: (b) => b.name },
+    { key: "qty", label: "Quantity", align: "right", render: (b) => fmtQty(b) || "–", sort: (b) => b.quantity },
+    { key: "from", label: "Made from", render: (b) => (missingInputs(b) ? <NotLinked b={b} /> : (b.inputs ?? []).map((i) => i.code).join(", ") || "–") },
+    { key: "flight", label: "Flight", render: (b) => b.flight ?? "–" },
+    { key: "exp", label: "Use by", render: (b) => (b.expires_at ? fmtDateTime(tsOf(b.expires_at)) : "–"), sort: (b) => b.expires_at },
+    {
+      key: "act",
+      label: "",
+      render: (b) => (
+        <span className="row-gap">
+          <button className="btn btn-quiet btn-sm" onClick={() => print([batchLabel(b)])}>
+            <QrCode size={14} /> Label
+          </button>
+          {INPUT_STAGE[b.stage] && b.active && (
+            <button
+              className="btn btn-quiet btn-sm"
+              onClick={() => {
+                setLinking(b.code);
+                setLinkInputs([]);
+                window.scrollTo({ top: 0, behavior: "smooth" });
+              }}
+            >
+              <Link2 size={14} /> Link
+            </button>
+          )}
+          <button className="btn btn-quiet btn-sm" onClick={() => patch(`/api/batches/${encodeURIComponent(b.code)}`, { active: !b.active }, `${b.code} ${b.active ? "closed" : "reopened"}`)}>
+            {b.active ? "Close" : "Reopen"}
+          </button>
+        </span>
+      ),
+    },
+  ];
+
+  return (
+    <>
+      <section className="card">
+        <div className="card-head">
+          <h2>Register a batch</h2>
+          <button className="btn btn-secondary btn-sm" onClick={() => setAdding(!adding)} aria-expanded={adding}>
+            {adding ? "Close" : "New batch"}
+          </button>
+        </div>
+        {adding ? (
+          <BatchForm batches={all} onSubmit={(body) => run(() => auth.call("/api/batches", { method: "POST", body }), (b) => `${stageOf(b.stage).label} ${b.code} registered. Print its label from the table below.`)} />
+        ) : (
+          <p className="muted small">Data loggers usually do this on the scanner page, scanning the labels of what went in. Use this for corrections or to register without a phone.</p>
+        )}
+      </section>
+
+      {linkBatch && (
+        <section className="card">
+          <div className="card-head">
+            <h2>
+              Link to <span className="code">{linkBatch.code}</span> {linkBatch.name}
+            </h2>
+            <button className="btn btn-quiet btn-sm" onClick={() => setLinking(null)}>
+              Cancel
+            </button>
+          </div>
+          {linkBatch.inputs?.length > 0 && <p className="muted small">Already linked: {linkBatch.inputs.map((i) => i.code).join(", ")}</p>}
+          <InputsPicker stage={linkBatch.stage} batches={all.filter((b) => !linkBatch.inputs?.some((i) => i.code === b.code))} inputs={linkInputs} setInputs={setLinkInputs} />
+          <button
+            className="btn btn-primary"
+            disabled={!linkInputs.length || linkInputs.some((i) => i.amount !== "" && !(Number(i.amount) > 0))}
+            onClick={async () => {
+              const ok = await run(
+                () => auth.call(`/api/batches/${encodeURIComponent(linkBatch.code)}/inputs`, { method: "POST", body: { inputs: linkInputs.map((i) => ({ code: i.code, amount: i.amount === "" ? null : Number(i.amount) })) } }),
+                `Linked ${linkInputs.map((i) => i.code).join(", ")} to ${linkBatch.code}`,
+              );
+              if (ok) setLinking(null);
+            }}
+          >
+            Save links
+          </button>
+        </section>
+      )}
+
+      <section className="card">
+        <div className="card-head">
+          <Segmented label="Stage" options={[["all", "All"], ...STAGES.map((s) => [s.key, s.plural])]} value={stage} onChange={setStage} />
+          <button className="btn btn-secondary btn-sm" disabled={!open.length} onClick={() => print(open.map(batchLabel))}>
+            <Printer size={16} /> Print {plural(open.length, "label")}
+          </button>
+        </div>
+        <DataTable label="Batches" columns={columns} rows={rows} rowKey={(b) => b.code} rowClass={(r) => (r.active ? "" : "row-off")} keyboard={false} defaultSort={{ key: "code", dir: "asc" }} empty="No batches yet." />
+      </section>
+    </>
+  );
+}
+
+function ManageUnits({ auth, data, tick, run, print, patch }) {
+  const units = useAdminList(auth, "/api/containers?include_inactive=true", tick);
+  const activeUnits = (units.rows ?? []).filter((u) => u.active);
   const unitCols = [
     { key: "code", label: "Code", render: (u) => <span className="code">{u.code}</span>, sort: (u) => u.code },
     { key: "name", label: "Name", render: (u) => u.name, sort: (u) => u.name },
@@ -509,28 +999,32 @@ function AdminPanel({ auth, data }) {
       ),
     },
   ];
-  const batchCols = [
-    { key: "code", label: "Code", render: (b) => <span className="code">{b.code}</span>, sort: (b) => b.code },
-    { key: "meal", label: "Meal", render: (b) => b.meal, sort: (b) => b.meal },
-    { key: "qty", label: "Meals", align: "right", render: (b) => b.quantity ?? "–", sort: (b) => b.quantity },
-    { key: "flight", label: "Flight", render: (b) => b.flight ?? "–" },
-    { key: "expires", label: "Expires", render: (b) => (b.expires_at ? fmtDateTime(tsOf(b.expires_at)) : "–"), sort: (b) => b.expires_at },
-    { key: "where", label: "In", render: (b) => b.container ?? <span className="muted">no unit</span> },
-    {
-      key: "act",
-      label: "",
-      render: (b) => (
-        <span className="row-gap">
-          <button className="btn btn-quiet btn-sm" onClick={() => print([batchLabel(b)])}>
-            <QrCode size={14} /> Label
-          </button>
-          <button className="btn btn-quiet btn-sm" onClick={() => patch(`/api/batches/${encodeURIComponent(b.code)}`, { active: !b.active }, `Batch ${b.code} ${b.active ? "closed" : "reopened"}`)}>
-            {b.active ? "Close" : "Reopen"}
-          </button>
-        </span>
-      ),
-    },
-  ];
+  return (
+    <section className="card">
+      <div className="card-head">
+        <h2>Units</h2>
+        <button className="btn btn-secondary btn-sm" disabled={!activeUnits.length} onClick={() => print(activeUnits.map(unitLabel))}>
+          <Printer size={16} /> Print all labels
+        </button>
+      </div>
+      <AddForm
+        fields={[
+          { k: "code", label: "Code (on the label)", placeholder: "T-07", code: true },
+          { k: "name", label: "Name", placeholder: "Truck T-07" },
+          { k: "kind", label: "Type", options: UNIT_KINDS, initial: "truck" },
+          { k: "device", label: "Sensor device ID (optional)", placeholder: "C05", list: data.devices.map((d) => d.device), optional: true },
+        ]}
+        submit={(v) => run(() => auth.call("/api/containers", { method: "POST", body: { ...v, device: v.device || null } }), `Unit ${cleanCode(v.code)} added`)}
+        button="Add unit"
+      />
+      {units.error && <p className="notice notice-critical">{units.error}</p>}
+      <DataTable label="Units" columns={unitCols} rows={units.rows ?? []} rowKey={(u) => u.code} rowClass={(r) => (r.active ? "" : "row-off")} keyboard={false} empty="No units yet." />
+    </section>
+  );
+}
+
+function ManageAccounts({ auth, tick, run, patch }) {
+  const users = useAdminList(auth, "/api/users", tick);
   const userCols = [
     { key: "username", label: "Username", render: (u) => <span className="code">{u.username}</span>, sort: (u) => u.username },
     { key: "name", label: "Name", render: (u) => u.name, sort: (u) => u.name },
@@ -559,93 +1053,22 @@ function AdminPanel({ auth, data }) {
         ),
     },
   ];
-  const rowClass = (r) => (r.active ? "" : "row-off");
-  const activeUnits = (units.rows ?? []).filter((u) => u.active);
-  const openBatches = (batches.rows ?? []).filter((b) => b.active);
-
   return (
-    <>
-      <p className="muted small">
-        Signed in as {auth.user.name} (admin).{" "}
-        <button className="btn btn-quiet btn-sm" onClick={auth.logout}>
-          Sign out
-        </button>{" "}
-        Scanner address for the data loggers: <span className="code">{scanUrl()}</span>
-      </p>
-      {msg && (
-        <p className={`notice notice-${msg.tone}`} role={msg.tone === "critical" ? "alert" : "status"}>
-          {msg.text}
-        </p>
-      )}
-
-      <section className="card">
-        <div className="card-head">
-          <h2>Units</h2>
-          <button className="btn btn-secondary btn-sm" disabled={!activeUnits.length} onClick={() => print(activeUnits.map(unitLabel))}>
-            <Printer size={16} /> Print all labels
-          </button>
-        </div>
-        <AddForm
-          fields={[
-            { k: "code", label: "Code (on the label)", placeholder: "T-07", code: true },
-            { k: "name", label: "Name", placeholder: "Truck T-07" },
-            { k: "kind", label: "Type", options: UNIT_KINDS, initial: "truck" },
-            { k: "device", label: "Sensor device ID (optional)", placeholder: "C05", list: data.devices.map((d) => d.device), optional: true },
-          ]}
-          submit={(v) => run(() => auth.call("/api/containers", { method: "POST", body: { ...v, device: v.device || null } }), `Unit ${cleanCode(v.code)} added`)}
-          button="Add unit"
-        />
-        {units.error && <p className="notice notice-critical">{units.error}</p>}
-        <DataTable label="Units" columns={unitCols} rows={units.rows ?? []} rowKey={(u) => u.code} rowClass={rowClass} keyboard={false} empty="No units yet." />
-      </section>
-
-      <section className="card">
-        <div className="card-head">
-          <h2>Batches</h2>
-          <button className="btn btn-secondary btn-sm" disabled={!openBatches.length} onClick={() => print(openBatches.map(batchLabel))}>
-            <Printer size={16} /> Print all labels
-          </button>
-        </div>
-        <AddForm
-          fields={[
-            { k: "code", label: "Code (on the label)", placeholder: "B-1042", code: true },
-            { k: "meal", label: "Meal", placeholder: "Chicken biryani" },
-            { k: "quantity", label: "Meals", placeholder: "120", type: "number", optional: true },
-            { k: "flight", label: "Flight", placeholder: "EK 202", optional: true },
-            { k: "expires_at", label: "Expires", type: "expiry", optional: true },
-          ]}
-          submit={(v) =>
-            run(
-              () =>
-                auth.call("/api/batches", {
-                  method: "POST",
-                  body: { code: v.code, meal: v.meal, quantity: v.quantity ? Number(v.quantity) : null, flight: v.flight || null, expires_at: v.expires_at ? new Date(v.expires_at).toISOString() : null },
-                }),
-              `Batch ${cleanCode(v.code)} added`,
-            )
-          }
-          button="Add batch"
-        />
-        {batches.error && <p className="notice notice-critical">{batches.error}</p>}
-        <DataTable label="Batches" columns={batchCols} rows={batches.rows ?? []} rowKey={(b) => b.code} rowClass={rowClass} keyboard={false} empty="No batches yet." />
-      </section>
-
-      <section className="card">
-        <h2>Accounts</h2>
-        <AddForm
-          fields={[
-            { k: "username", label: "Username", placeholder: "ali" },
-            { k: "name", label: "Name", placeholder: "Ali Hassan" },
-            { k: "role", label: "Role", options: [["logger", "Data logger"], ["admin", "Admin"]], initial: "logger" },
-            { k: "password", label: "Password (8+)", type: "password" },
-          ]}
-          submit={(v) => run(() => auth.call("/api/users", { method: "POST", body: { ...v, username: v.username.trim().toLowerCase() } }), `Account ${v.username} added`)}
-          button="Add account"
-        />
-        {users.error && <p className="notice notice-critical">{users.error}</p>}
-        <DataTable label="Accounts" columns={userCols} rows={users.rows ?? []} rowKey={(u) => u.username} rowClass={rowClass} keyboard={false} empty="No accounts." />
-      </section>
-    </>
+    <section className="card">
+      <h2>Accounts</h2>
+      <AddForm
+        fields={[
+          { k: "username", label: "Username", placeholder: "ali" },
+          { k: "name", label: "Name", placeholder: "Ali Hassan" },
+          { k: "role", label: "Role", options: [["logger", "Data logger"], ["admin", "Admin"]], initial: "logger" },
+          { k: "password", label: "Password (8+)", type: "password" },
+        ]}
+        submit={(v) => run(() => auth.call("/api/users", { method: "POST", body: { ...v, username: v.username.trim().toLowerCase() } }), `Account ${v.username} added`)}
+        button="Add account"
+      />
+      {users.error && <p className="notice notice-critical">{users.error}</p>}
+      <DataTable label="Accounts" columns={userCols} rows={users.rows ?? []} rowKey={(u) => u.username} rowClass={(r) => (r.active ? "" : "row-off")} keyboard={false} empty="No accounts." />
+    </section>
   );
 }
 
@@ -654,7 +1077,7 @@ function AddForm({ fields, submit, button }) {
   const blank = () => Object.fromEntries(fields.map((f) => [f.k, f.initial ?? ""]));
   const [v, setV] = useState(blank);
   const [busy, setBusy] = useState(false);
-  const missing = fields.some((f) => !f.optional && !String(v[f.k]).trim()) || fields.some((f) => f.code && !isCode(v[f.k])) || fields.some((f) => f.type === "expiry" && v[f.k] === BAD);
+  const missing = fields.some((f) => !f.optional && !String(v[f.k]).trim()) || fields.some((f) => f.code && !isCode(v[f.k]));
   return (
     <form
       className="add-form"
@@ -666,10 +1089,7 @@ function AddForm({ fields, submit, button }) {
         setBusy(false);
       }}
     >
-      {fields.map((f) =>
-        f.type === "expiry" ? (
-          <ExpiryInput key={f.k} label={f.label} value={v[f.k]} onChange={(x) => setV((old) => ({ ...old, [f.k]: x }))} />
-        ) : (
+      {fields.map((f) => (
         <label key={f.k} className="field">
           <span className="field-label">{f.label}</span>
           {f.options ? (
@@ -689,7 +1109,6 @@ function AddForm({ fields, submit, button }) {
                 onChange={(e) => setV({ ...v, [f.k]: f.code ? e.target.value.toUpperCase() : e.target.value })}
                 list={f.list ? `dl-${f.k}` : undefined}
                 autoComplete={f.type === "password" ? "new-password" : "off"}
-                min={f.type === "number" ? 1 : undefined}
               />
               {f.list && (
                 <datalist id={`dl-${f.k}`}>
@@ -701,101 +1120,10 @@ function AddForm({ fields, submit, button }) {
             </>
           )}
         </label>
-        ),
-      )}
+      ))}
       <button className="btn btn-primary" disabled={busy || missing}>
         {button}
       </button>
     </form>
-  );
-}
-
-// Expiry: quick "+4 h" style buttons, or a date and an optional time (23:59 if left empty).
-// Value: "YYYY-MM-DDTHH:MM" in local time, "" for none, BAD while the date is incomplete.
-const BAD = "invalid";
-const pad = (n) => String(n).padStart(2, "0");
-const localDate = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
-const localTime = (d) => `${pad(d.getHours())}:${pad(d.getMinutes())}`;
-const QUICK = [4, 6, 12, 24];
-
-function ExpiryInput({ label, value, onChange }) {
-  const [date, setDate] = useState("");
-  const [time, setTime] = useState("");
-  // The form clears itself after an add: follow it
-  useEffect(() => {
-    if (!value) {
-      setDate("");
-      setTime("");
-    }
-  }, [value]);
-  const emit = (d, t, incomplete) => onChange(incomplete ? BAD : d ? `${d}T${t || "23:59"}` : "");
-  const quick = (h) => {
-    // now + h, rounded up to the next quarter hour
-    const at = new Date(Date.now() + h * 3600e3);
-    at.setMinutes(Math.ceil(at.getMinutes() / 15) * 15, 0, 0);
-    const d = localDate(at);
-    const t = localTime(at);
-    setDate(d);
-    setTime(t);
-    emit(d, t);
-  };
-  const at = value && value !== BAD ? new Date(value) : null;
-  const hoursLeft = at ? (at - Date.now()) / 3600e3 : null;
-  return (
-    <div className="field expiry" role="group" aria-label={label}>
-      <span className="field-label">{label}</span>
-      <div className="expiry-row">
-        <input
-          type="date"
-          aria-label="Expiry date"
-          value={date}
-          onChange={(e) => {
-            setDate(e.target.value);
-            emit(e.target.value, time);
-          }}
-          // A partly typed date ("01/12/yyyy") has the value "" and fires no change: check on each key
-          onKeyUp={(e) => e.target.validity.badInput && emit("", "", true)}
-          onBlur={(e) => e.target.validity.badInput && emit("", "", true)}
-        />
-        <input
-          type="time"
-          aria-label="Expiry time"
-          value={time}
-          onChange={(e) => {
-            setTime(e.target.value);
-            const d = date || (e.target.value ? localDate(new Date()) : "");
-            if (d !== date) setDate(d);
-            emit(d, e.target.value);
-          }}
-        />
-      </div>
-      <div className="expiry-quick">
-        {QUICK.map((h) => (
-          <button key={h} type="button" className="chip" onClick={() => quick(h)}>
-            +{h} h
-          </button>
-        ))}
-        {(date || time) && (
-          <button
-            type="button"
-            className="btn btn-quiet btn-sm"
-            onClick={() => {
-              setDate("");
-              setTime("");
-              emit("", "");
-            }}
-          >
-            No expiry
-          </button>
-        )}
-      </div>
-      <span className={`field-hint ${value === BAD || (hoursLeft !== null && hoursLeft < 0) ? "tone-bad" : ""}`}>
-        {value === BAD
-          ? "Finish the date (day, month and year)."
-          : at
-            ? `${fmtDateTime(at / 1000)} · ${hoursLeft < 0 ? "already expired" : `in ${hoursLeft < 1 ? `${Math.round(hoursLeft * 60)} min` : `${Math.round(hoursLeft * 10) / 10} h`}`}${time ? "" : " (time not set: 23:59)"}`
-            : "Optional"}
-      </span>
-    </div>
   );
 }

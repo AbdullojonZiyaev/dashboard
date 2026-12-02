@@ -6,8 +6,8 @@ const iso = (s) => new Date((now - s) * 1000).toISOString();
 const spec = { lsl: 20, usl: 25 };
 const units = [{ code: "CR-1", name: "Cold Room 1", kind: "cold_room", device: "C05" }];
 const batches = [
-  { code: "B-1", meal: "Biryani", quantity: 120, container: "CR-1", assigned_at: iso(7200) },
-  { code: "B-2", meal: "Pasta", quantity: 80, container: null },
+  { code: "B-1", name: "Biryani", stage: "meal", quantity: 120, container: "CR-1", assigned_at: iso(7200) },
+  { code: "B-2", name: "Pasta", stage: "meal", quantity: 80, container: null },
 ];
 // one reading a minute; the last `hot` minutes at 27 °C
 const readings = (hot, minutes = 60) => Array.from({ length: minutes }, (_, i) => ({ device: "C05", temperature: i >= minutes - hot ? 27 : 22, received_at: iso((minutes - 1 - i) * 60) }));

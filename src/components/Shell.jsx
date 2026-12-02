@@ -1,19 +1,17 @@
 import { useEffect, useRef, useState } from "react";
-import { Activity, Bell, Boxes, Cpu, FileText, House, Menu, MessageCircle, Package, Plane, Radio, ScanLine, Search, Settings, Warehouse, X } from "lucide-react";
+import { Activity, Bell, Boxes, Cpu, FileText, House, Menu, MessageCircle, Radio, ScanLine, Search, Settings, X } from "lucide-react";
 import { deviceInfo } from "../data/registry.js";
 import { Code, StatusIcon } from "./Badges.jsx";
 
-// Side navigation, icon + word (DESIGN.md §4.1, §4.2). DESIGN.md asks for at most 9;
-// Control chart, Sensor readings and Batch tracking were added on request, making 12.
+// Side navigation, icon + word (DESIGN.md §4.1, §4.2): 9 pages, the most DESIGN.md allows.
+// Batches, Storage and Flights are tabs of Batch tracking now. Their old simulated pages are
+// still reachable from the simulated alerts and Home tiles (see NAV_PARENT).
 // Below 1024 px the nav is a bottom bar with the `bar` pages and a "More" sheet with all of them.
 export const NAV = [
   { page: "home", label: "Home", icon: House, bar: true },
   { page: "alerts", label: "Alerts", icon: Bell, bar: true },
   { page: "find", label: "Find a meal", short: "Find", icon: ScanLine, bar: true },
-  { page: "batches", label: "Batches", icon: Package },
-  { page: "storage", label: "Storage", icon: Warehouse },
   { page: "tracking", label: "Batch tracking", short: "Tracking", icon: Boxes, bar: true },
-  { page: "flights", label: "Flights", icon: Plane },
   { page: "control", label: "Control chart", icon: Activity },
   { page: "devices", label: "Devices", icon: Cpu },
   { page: "readings", label: "Sensor readings", icon: Radio },
@@ -21,7 +19,11 @@ export const NAV = [
   { page: "settings", label: "Settings", icon: Settings },
 ];
 
-export function SideNav({ page, go, badge }) {
+// Pages not in the nav: the nav item to highlight while on them
+const NAV_PARENT = { batches: "tracking", storage: "tracking", flights: "tracking" };
+
+export function SideNav({ page: shown, go, badge }) {
+  const page = NAV_PARENT[shown] ?? shown;
   const [more, setMore] = useState(false);
   const inMore = !NAV.find((n) => n.page === page)?.bar;
   useEffect(() => {

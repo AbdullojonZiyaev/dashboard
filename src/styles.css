@@ -3125,3 +3125,245 @@ a.btn {
 .alert-meta .live-tag {
   margin: 0 6px 0 0;
 }
+
+/* Three stages: ingredient lot -> production batch -> meal batch */
+.stage-tag {
+  display: inline-block;
+  padding: 0 6px;
+  border-radius: 4px;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  line-height: 18px;
+  vertical-align: 1px;
+  white-space: nowrap;
+}
+.stage-ingredient {
+  background: rgba(8, 145, 178, 0.13);
+  color: #0b6f88;
+}
+.stage-production {
+  background: rgba(124, 58, 237, 0.12);
+  color: #6427c9;
+}
+.stage-meal {
+  background: var(--brand-tint);
+  color: var(--brand);
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .stage-ingredient {
+    color: #5ccfe8;
+  }
+  :root:not([data-theme="light"]) .stage-production {
+    color: #b393ff;
+  }
+}
+[data-theme="dark"] .stage-ingredient {
+  color: #5ccfe8;
+}
+[data-theme="dark"] .stage-production {
+  color: #b393ff;
+}
+.not-linked {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.pill-ok {
+  background: var(--ok-tint);
+  color: var(--ok-text);
+}
+.pill-warn {
+  background: var(--warn-tint);
+  color: var(--warn-text);
+}
+.pill-bad {
+  background: var(--bad-tint);
+  color: var(--bad-text);
+}
+.list-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 16px;
+}
+.list-search {
+  flex: 1 1 240px;
+  max-width: 380px;
+}
+.manage-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+}
+.manage-head p {
+  margin: 0;
+}
+.card-head h2 {
+  margin: 0;
+}
+.history-hits .hit-code {
+  white-space: nowrap;
+}
+
+/* Flights tab */
+.flight-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 340px), 1fr));
+  gap: 12px;
+  align-items: start;
+}
+.flight-card h2 {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.flight-card .unit-sum {
+  margin-bottom: 2px;
+}
+
+/* Trace tab: made from / went into */
+.trace-cols {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 380px), 1fr));
+  gap: 16px;
+  align-items: start;
+}
+.trace-cols h2 {
+  margin-top: 0;
+}
+.trace-tree {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.trace-tree .trace-tree {
+  margin-left: 11px;
+  padding-left: 14px;
+  border-left: 2px solid var(--border);
+}
+.trace-node {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 8px;
+  padding: 6px 0;
+}
+.trace-node .small {
+  flex-basis: 100%;
+}
+.trace-tree > li + li {
+  border-top: 1px solid var(--border);
+}
+.trace-tree .trace-tree > li {
+  border-top: none;
+}
+
+/* Batch form (Manage and the scanner page) */
+.batch-form {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 220px), 1fr));
+  gap: 14px 16px;
+  align-items: start;
+}
+.batch-form .field {
+  max-width: none;
+  min-width: 0;
+}
+.batch-form .field input,
+.batch-form .field select {
+  width: 100%;
+}
+.bf-wide {
+  grid-column: 1 / -1;
+  min-width: 0;
+}
+.batch-form .bf-wide .segmented {
+  align-self: flex-start;
+}
+.qty-row {
+  display: flex;
+  gap: 6px;
+}
+.batch-form .qty-row input {
+  flex: 1 1 0;
+  min-width: 0;
+}
+.batch-form .qty-row select {
+  flex: 0 0 auto;
+  width: auto;
+}
+.batch-form .expiry {
+  max-width: 480px;
+}
+.bf-inputs {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+.bf-inputs legend {
+  padding: 0 4px;
+}
+.bf-inputs .field-hint {
+  margin: 0;
+}
+.bf-chosen {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.bf-chosen li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 96px 44px auto;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 0;
+  border-top: 1px solid var(--border);
+}
+.bf-chosen li:first-child {
+  border-top: none;
+}
+.bf-chosen input {
+  min-height: 36px;
+  width: 100%;
+  padding: 0 8px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--card);
+  color: var(--text);
+}
+.bf-chosen-name {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.bf-search {
+  max-width: 420px;
+}
+.bf-submit {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
+}
+.link-btn {
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--brand);
+  font: inherit;
+  cursor: pointer;
+}
+.link-btn:hover {
+  text-decoration: underline;
+}
+.sim-note {
+  margin-bottom: 12px;
+}

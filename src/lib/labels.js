@@ -1,16 +1,16 @@
 // Printable QR labels for batches and units. Opens a print-ready page in a new window.
 
 import QRCode from "qrcode";
-import { kindLabel, qrText } from "./tracking.js";
+import { fmtQty, kindLabel, qrText, stageOf } from "./tracking.js";
 
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 
-// items: [{ type: "batch" | "unit", code, title, note }]
+// items: [{ type: "batch" | "unit", code, title, note, tag }]  (tag: the word under the code, e.g. "MEAL BATCH")
 export async function labelSheet(items, base) {
   const cells = await Promise.all(
     items.map(async (it) => {
       const svg = await QRCode.toString(qrText(it.type, it.code, base), { type: "svg", errorCorrectionLevel: "M", margin: 1 });
-      return `<figure>${svg}<figcaption><b>${esc(it.code)}</b><span>${esc(it.title)}</span>${it.note ? `<small>${esc(it.note)}</small>` : ""}<em>${it.type === "batch" ? "BATCH" : "UNIT"}</em></figcaption></figure>`;
+      return `<figure>${svg}<figcaption><b>${esc(it.code)}</b><span>${esc(it.title)}</span>${it.note ? `<small>${esc(it.note)}</small>` : ""}<em>${esc(it.tag ?? (it.type === "batch" ? "BATCH" : "UNIT"))}</em></figcaption></figure>`;
     }),
   );
   return `<!doctype html><html><head><meta charset="utf-8"><title>QR labels</title><style>
@@ -38,4 +38,10 @@ export async function printLabels(items) {
 }
 
 export const unitLabel = (u) => ({ type: "unit", code: u.code, title: u.name, note: kindLabel(u.kind) });
-export const batchLabel = (b) => ({ type: "batch", code: b.code, title: b.meal, note: [b.quantity && `${b.quantity} meals`, b.flight].filter(Boolean).join(" · ") });
+export const batchLabel = (b) => ({
+  type: "batch",
+  code: b.code,
+  title: b.name,
+  note: [fmtQty(b), b.supplier, b.supplier_lot && `lot ${b.supplier_lot}`, b.flight, b.expires_at && `use by ${new Date(b.expires_at).toLocaleString([], { dateStyle: "short", timeStyle: "short" })}`].filter(Boolean).join(" · "),
+  tag: stageOf(b.stage).label.toUpperCase(),
+});
