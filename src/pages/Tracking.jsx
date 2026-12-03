@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useState } from "react";
-import { AlertTriangle, ArrowRight, Download, Link2, Plane, Printer, QrCode, Search, Smartphone } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { AlertTriangle, Archive, ArchiveRestore, ArrowRight, Download, Link2, Plane, Printer, QrCode, Search, Smartphone, Trash2 } from "lucide-react";
 import { useLiveSpec } from "../lib/backend.js";
 import { fmtAgo, fmtDateTime, fmtNum, fmtSpan, fmtTime, plural } from "../lib/format.js";
 import { downloadBlob } from "../lib/export.js";
@@ -542,7 +542,7 @@ function TraceTree({ node, dir, unitName }) {
   );
 }
 
-function BatchJourney({ batch, batches, units }) {
+export function BatchJourney({ batch, batches, units }) {
   const [spec] = useLiveSpec();
   const moves = usePoll(() => api(`/api/assignments?batch=${encodeURIComponent(batch.code)}&limit=1000`), [batch.code]);
   const stays = moves.data ? batchStays(moves.data) : [];
@@ -784,6 +784,7 @@ function BatchJourney({ batch, batches, units }) {
 const MANAGE = [
   ["batches", "Batches"],
   ["units", "Units"],
+  ["closed", "Closed"],
   ["accounts", "Accounts"],
 ];
 
@@ -815,6 +816,11 @@ function AdminPanel({ auth, data, route }) {
   const m = MANAGE.some(([k]) => k === route.params.m) ? route.params.m : "batches";
   const [tick, setTick] = useState(0);
   const [msg, setMsg] = useState(null);
+  // The result shows above the lists: bring it into view when a button far down the table was used
+  const msgRef = useRef(null);
+  useEffect(() => {
+    msgRef.current?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+  }, [msg]);
 
   // Run a change, show the result, reload the lists. Returns the result (truthy) when it worked.
   const run = async (fn, ok) => {
@@ -855,33 +861,42 @@ function AdminPanel({ auth, data, route }) {
         </p>
       </div>
       {msg && (
-        <p className={`notice notice-${msg.tone}`} role={msg.tone === "critical" ? "alert" : "status"}>
+        <p ref={msgRef} className={`notice notice-${msg.tone}`} role={msg.tone === "critical" ? "alert" : "status"}>
           {msg.text}
         </p>
       )}
-      {m === "batches" ? <ManageBatches {...props} /> : m === "units" ? <ManageUnits {...props} /> : <ManageAccounts {...props} />}
+      {m === "batches" ? <ManageBatches {...props} /> : m === "units" ? <ManageUnits {...props} /> : m === "closed" ? <ManageClosed {...props} /> : <ManageAccounts {...props} />}
     </>
   );
 }
 
+const enc = encodeURIComponent;
+const MONTH = 30 * 86400;
+// Short tab names, so the tabs fit on a phone
+const STAGE_TAB = { ingredient: "Lots", production: "Production", meal: "Meals" };
+
 function ManageBatches({ data, run, print, patch, auth }) {
-  const [stage, setStage] = useState("all");
+  const [stage, setStage] = useState("ingredient");
   const [adding, setAdding] = useState(false);
   const [linking, setLinking] = useState(null); // code of the batch getting more inputs
   const [linkInputs, setLinkInputs] = useState([]);
   const all = data.allBatches;
-  const rows = all.filter((b) => stage === "all" || b.stage === stage);
-  const open = rows.filter((b) => b.active);
+  const open = all.filter((b) => b.active);
+  const rows = open.filter((b) => b.stage === stage);
   const linkBatch = linking && all.find((b) => b.code === linking);
+  const st = stageOf(stage);
 
   const columns = [
     { key: "code", label: "Code", render: (b) => <span className="code">{b.code}</span>, sort: (b) => b.code },
-    { key: "stage", label: "Stage", render: (b) => <StageTag stage={b.stage} />, sort: (b) => b.stage },
-    { key: "name", label: "Name", render: (b) => b.name, sort: (b) => b.name },
+    { key: "name", label: stage === "ingredient" ? "Ingredient" : stage === "production" ? "Dish" : "Meal", render: (b) => b.name, sort: (b) => b.name },
     { key: "qty", label: "Quantity", align: "right", render: (b) => fmtQty(b) || "–", sort: (b) => b.quantity },
-    { key: "from", label: "Made from", render: (b) => (missingInputs(b) ? <NotLinked b={b} /> : (b.inputs ?? []).map((i) => i.code).join(", ") || "–") },
-    { key: "flight", label: "Flight", render: (b) => b.flight ?? "–" },
-    { key: "exp", label: "Use by", render: (b) => (b.expires_at ? fmtDateTime(tsOf(b.expires_at)) : "–"), sort: (b) => b.expires_at },
+    stage === "ingredient"
+      ? { key: "sup", label: "Supplier", render: (b) => [b.supplier, b.supplier_lot].filter(Boolean).join(" · ") || "–", sort: (b) => b.supplier ?? "" }
+      : { key: "from", label: "Made from", render: (b) => (missingInputs(b) ? <NotLinked b={b} /> : (b.inputs ?? []).map((i) => i.code).join(", ")) },
+    stage === "meal"
+      ? { key: "flight", label: "Flight", render: (b) => b.flight ?? "–", sort: (b) => b.flight ?? "" }
+      : { key: "into", label: "Went into", render: (b) => (b.used_in ?? []).join(", ") || "–" },
+    { key: "exp", label: "Use by", render: (b) => (b.expires_at ? fmtDateTime(tsOf(b.expires_at)) : "–"), sort: (b) => b.expires_at ?? "" },
     {
       key: "act",
       label: "",
@@ -890,7 +905,7 @@ function ManageBatches({ data, run, print, patch, auth }) {
           <button className="btn btn-quiet btn-sm" onClick={() => print([batchLabel(b)])}>
             <QrCode size={14} /> Label
           </button>
-          {INPUT_STAGE[b.stage] && b.active && (
+          {INPUT_STAGE[b.stage] && (
             <button
               className="btn btn-quiet btn-sm"
               onClick={() => {
@@ -902,9 +917,10 @@ function ManageBatches({ data, run, print, patch, auth }) {
               <Link2 size={14} /> Link
             </button>
           )}
-          <button className="btn btn-quiet btn-sm" onClick={() => patch(`/api/batches/${encodeURIComponent(b.code)}`, { active: !b.active }, `${b.code} ${b.active ? "closed" : "reopened"}`)}>
-            {b.active ? "Close" : "Reopen"}
+          <button className="btn btn-quiet btn-sm" onClick={() => patch(`/api/batches/${enc(b.code)}`, { active: false }, `${b.code} closed. It is in the Closed tab now.`)}>
+            <Archive size={14} /> Close
           </button>
+          <DeleteBatch b={b} run={run} auth={auth} />
         </span>
       ),
     },
@@ -920,7 +936,14 @@ function ManageBatches({ data, run, print, patch, auth }) {
           </button>
         </div>
         {adding ? (
-          <BatchForm batches={all} onSubmit={(body) => run(() => auth.call("/api/batches", { method: "POST", body }), (b) => `${stageOf(b.stage).label} ${b.code} registered. Print its label from the table below.`)} />
+          <BatchForm
+            batches={all}
+            onSubmit={async (body) => {
+              const b = await run(() => auth.call("/api/batches", { method: "POST", body }), (b) => `${stageOf(b.stage).label} ${b.code} registered. Print its label from the table below.`);
+              if (b) setStage(b.stage);
+              return b;
+            }}
+          />
         ) : (
           <p className="muted small">Data loggers usually do this on the scanner page, scanning the labels of what went in. Use this for corrections or to register without a phone.</p>
         )}
@@ -943,7 +966,7 @@ function ManageBatches({ data, run, print, patch, auth }) {
             disabled={!linkInputs.length || linkInputs.some((i) => i.amount !== "" && !(Number(i.amount) > 0))}
             onClick={async () => {
               const ok = await run(
-                () => auth.call(`/api/batches/${encodeURIComponent(linkBatch.code)}/inputs`, { method: "POST", body: { inputs: linkInputs.map((i) => ({ code: i.code, amount: i.amount === "" ? null : Number(i.amount) })) } }),
+                () => auth.call(`/api/batches/${enc(linkBatch.code)}/inputs`, { method: "POST", body: { inputs: linkInputs.map((i) => ({ code: i.code, amount: i.amount === "" ? null : Number(i.amount) })) } }),
                 `Linked ${linkInputs.map((i) => i.code).join(", ")} to ${linkBatch.code}`,
               );
               if (ok) setLinking(null);
@@ -956,20 +979,40 @@ function ManageBatches({ data, run, print, patch, auth }) {
 
       <section className="card">
         <div className="card-head">
-          <Segmented label="Stage" options={[["all", "All"], ...STAGES.map((s) => [s.key, s.plural])]} value={stage} onChange={setStage} />
-          <button className="btn btn-secondary btn-sm" disabled={!open.length} onClick={() => print(open.map(batchLabel))}>
-            <Printer size={16} /> Print {plural(open.length, "label")}
+          <h2>Open {st.plural.toLowerCase()}</h2>
+          <button className="btn btn-secondary btn-sm" disabled={!rows.length} onClick={() => print(rows.map(batchLabel))}>
+            <Printer size={16} /> Print {plural(rows.length, "label")}
           </button>
         </div>
-        <DataTable label="Batches" columns={columns} rows={rows} rowKey={(b) => b.code} rowClass={(r) => (r.active ? "" : "row-off")} keyboard={false} defaultSort={{ key: "code", dir: "asc" }} empty="No batches yet." />
+        <Segmented label="Stage" options={STAGES.map((s) => [s.key, `${STAGE_TAB[s.key]} (${open.filter((b) => b.stage === s.key).length})`])} value={stage} onChange={setStage} />
+        <DataTable label={st.plural} columns={columns} rows={rows} rowKey={(b) => b.code} keyboard={false} defaultSort={{ key: "code", dir: "asc" }} empty={`No open ${st.plural.toLowerCase()}. Closed ones are in the Closed tab.`} />
       </section>
     </>
+  );
+}
+
+// Delete a batch registered by mistake (the API refuses one that went into another batch)
+function DeleteBatch({ b, run, auth }) {
+  const used = b.used_in ?? [];
+  return (
+    <button
+      className="btn btn-quiet btn-sm tone-bad"
+      title={used.length ? `Went into ${used.join(", ")}: close it instead` : "Delete a batch registered by mistake"}
+      onClick={() => {
+        if (used.length) return run(() => Promise.reject(new Error(`${b.code} can't be deleted: it went into ${used.join(", ")}. Delete ${used.length === 1 ? "that" : "those"} first, or close ${b.code} instead.`)));
+        if (window.confirm(`Delete ${b.code} · ${b.name}?\n\nThis removes it for good, with its scans and links. Use it only for a batch added by mistake; otherwise close it.`))
+          run(() => auth.call(`/api/batches/${enc(b.code)}`, { method: "DELETE" }), `${b.code} deleted`);
+      }}
+    >
+      <Trash2 size={14} /> Delete
+    </button>
   );
 }
 
 function ManageUnits({ auth, data, tick, run, print, patch }) {
   const units = useAdminList(auth, "/api/containers?include_inactive=true", tick);
   const activeUnits = (units.rows ?? []).filter((u) => u.active);
+  const outCount = (units.rows ?? []).length - activeUnits.length;
   const unitCols = [
     { key: "code", label: "Code", render: (u) => <span className="code">{u.code}</span>, sort: (u) => u.code },
     { key: "name", label: "Name", render: (u) => u.name, sort: (u) => u.name },
@@ -987,14 +1030,15 @@ function ManageUnits({ auth, data, tick, run, print, patch }) {
             className="btn btn-quiet btn-sm"
             onClick={() => {
               const d = window.prompt(`Sensor device ID for ${u.name} (as in Sensor readings; empty = none)`, u.device ?? "");
-              if (d !== null) patch(`/api/containers/${encodeURIComponent(u.code)}`, { device: d.trim() }, `Sensor of ${u.name} updated`);
+              if (d !== null) patch(`/api/containers/${enc(u.code)}`, { device: d.trim() }, `Sensor of ${u.name} updated`);
             }}
           >
             Sensor
           </button>
-          <button className="btn btn-quiet btn-sm" onClick={() => patch(`/api/containers/${encodeURIComponent(u.code)}`, { active: !u.active }, `${u.name} ${u.active ? "taken out of service" : "back in service"}`)}>
-            {u.active ? "Out of service" : "Back in service"}
+          <button className="btn btn-quiet btn-sm" onClick={() => patch(`/api/containers/${enc(u.code)}`, { active: false }, `${u.name} taken out of service. It is in the Closed tab now.`)}>
+            <Archive size={14} /> Out of service
           </button>
+          <DeleteUnit u={u} run={run} auth={auth} />
         </span>
       ),
     },
@@ -1002,7 +1046,7 @@ function ManageUnits({ auth, data, tick, run, print, patch }) {
   return (
     <section className="card">
       <div className="card-head">
-        <h2>Units</h2>
+        <h2>Units in service</h2>
         <button className="btn btn-secondary btn-sm" disabled={!activeUnits.length} onClick={() => print(activeUnits.map(unitLabel))}>
           <Printer size={16} /> Print all labels
         </button>
@@ -1018,7 +1062,109 @@ function ManageUnits({ auth, data, tick, run, print, patch }) {
         button="Add unit"
       />
       {units.error && <p className="notice notice-critical">{units.error}</p>}
-      <DataTable label="Units" columns={unitCols} rows={units.rows ?? []} rowKey={(u) => u.code} rowClass={(r) => (r.active ? "" : "row-off")} keyboard={false} empty="No units yet." />
+      <DataTable label="Units" columns={unitCols} rows={activeUnits} rowKey={(u) => u.code} keyboard={false} empty="No units in service." />
+      {outCount > 0 && <p className="muted small">{plural(outCount, "unit")} out of service: see the Closed tab.</p>}
+    </section>
+  );
+}
+
+function DeleteUnit({ u, run, auth }) {
+  return (
+    <button
+      className="btn btn-quiet btn-sm tone-bad"
+      title="Delete a unit added by mistake"
+      onClick={() => {
+        if (window.confirm(`Delete ${u.code} · ${u.name}?\n\nOnly a unit nothing was ever scanned into can be deleted. Otherwise take it out of service.`))
+          run(() => auth.call(`/api/containers/${enc(u.code)}`, { method: "DELETE" }), `${u.code} deleted`);
+      }}
+    >
+      <Trash2 size={14} /> Delete
+    </button>
+  );
+}
+
+// Closed batches and units taken out of service in the last 30 days, by type
+const CLOSED_KINDS = [...STAGES.map((s) => [s.key, STAGE_TAB[s.key]]), ["units", "Units"]];
+
+function ManageClosed({ auth, data, tick, run, patch }) {
+  const [kind, setKind] = useState("ingredient");
+  const units = useAdminList(auth, "/api/containers?include_inactive=true", tick);
+  const now = Date.now() / 1000;
+  // Closed before the backend recorded when: no date, still listed
+  const recent = (x) => !x.active && (!x.closed_at || now - tsOf(x.closed_at) <= MONTH);
+  const closedBatches = data.allBatches.filter(recent);
+  const closedUnits = (units.rows ?? []).filter(recent);
+  const older = data.allBatches.filter((b) => !b.active).length - closedBatches.length + (units.rows ?? []).filter((u) => !u.active).length - closedUnits.length;
+  const count = (k) => (k === "units" ? closedUnits.length : closedBatches.filter((b) => b.stage === k).length);
+  const isUnits = kind === "units";
+
+  const when = { key: "closed", label: isUnits ? "Out of service since" : "Closed", render: (x) => (x.closed_at ? <span title={fmtDateTime(tsOf(x.closed_at))}>{fmtDateTime(tsOf(x.closed_at))} <span className="muted small">· {fmtAgo(tsOf(x.closed_at), now)}</span></span> : <span className="muted">–</span>), sort: (x) => x.closed_at ?? "" };
+  const by = { key: "by", label: "By", render: (x) => x.closed_by ?? <span className="muted">–</span>, sort: (x) => x.closed_by ?? "" };
+  const batchCols = [
+    { key: "code", label: "Code", render: (b) => <a className="code code-link" href={historyHref(b.code)} title="Trace this batch">{b.code}</a>, sort: (b) => b.code },
+    { key: "name", label: "Name", render: (b) => b.name, sort: (b) => b.name },
+    { key: "qty", label: "Quantity", align: "right", render: (b) => fmtQty(b) || "–", sort: (b) => b.quantity },
+    kind === "ingredient"
+      ? { key: "sup", label: "Supplier", render: (b) => b.supplier ?? "–" }
+      : kind === "meal"
+        ? { key: "flight", label: "Flight", render: (b) => b.flight ?? "–" }
+        : { key: "into", label: "Went into", render: (b) => (b.used_in ?? []).join(", ") || "–" },
+    when,
+    by,
+    {
+      key: "act",
+      label: "",
+      render: (b) => (
+        <span className="row-gap">
+          <button className="btn btn-quiet btn-sm" onClick={() => patch(`/api/batches/${enc(b.code)}`, { active: true }, `${b.code} reopened. It is back in Batches.`)}>
+            <ArchiveRestore size={14} /> Reopen
+          </button>
+          <DeleteBatch b={b} run={run} auth={auth} />
+        </span>
+      ),
+    },
+  ];
+  const unitCols = [
+    { key: "code", label: "Code", render: (u) => <span className="code">{u.code}</span>, sort: (u) => u.code },
+    { key: "name", label: "Name", render: (u) => u.name, sort: (u) => u.name },
+    { key: "kind", label: "Type", render: (u) => kindLabel(u.kind), sort: (u) => u.kind },
+    when,
+    by,
+    {
+      key: "act",
+      label: "",
+      render: (u) => (
+        <span className="row-gap">
+          <button className="btn btn-quiet btn-sm" onClick={() => patch(`/api/containers/${enc(u.code)}`, { active: true }, `${u.name} is back in service`)}>
+            <ArchiveRestore size={14} /> Back in service
+          </button>
+          <DeleteUnit u={u} run={run} auth={auth} />
+        </span>
+      ),
+    },
+  ];
+
+  return (
+    <section className="card">
+      <div className="card-head">
+        <h2>Closed in the last 30 days</h2>
+      </div>
+      <Segmented label="Type" options={CLOSED_KINDS.map(([k, l]) => [k, `${l} (${count(k)})`])} value={kind} onChange={setKind} />
+      {units.error && <p className="notice notice-critical">{units.error}</p>}
+      <DataTable
+        key={kind}
+        label={`Closed ${isUnits ? "units" : stageOf(kind).plural.toLowerCase()}`}
+        columns={isUnits ? unitCols : batchCols}
+        rows={isUnits ? closedUnits : closedBatches.filter((b) => b.stage === kind)}
+        rowKey={(x) => x.code}
+        keyboard={false}
+        defaultSort={{ key: "closed", dir: "desc" }}
+        empty={isUnits ? "No unit was taken out of service in the last 30 days." : `No ${stageOf(kind).plural.toLowerCase()} closed in the last 30 days.`}
+      />
+      <p className="muted small">
+        Closed batches can still be traced (Trace tab) and can't be scanned into units or used as inputs until reopened.
+        {older > 0 ? ` ${plural(older, "item")} closed more than 30 days ago ${older === 1 ? "is" : "are"} kept but not listed.` : ""}
+      </p>
     </section>
   );
 }

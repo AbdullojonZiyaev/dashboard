@@ -193,7 +193,7 @@ export function Segmented({ options, value, onChange, label }) {
   return (
     <div className="segmented" role="group" aria-label={label}>
       {options.map(([v, l]) => (
-        <button key={v} className={v === value ? "active" : ""} aria-pressed={v === value} onClick={() => onChange(v)}>
+        <button key={v} type="button" className={v === value ? "active" : ""} aria-pressed={v === value} onClick={() => onChange(v)}>
           {l}
         </button>
       ))}

@@ -145,8 +145,11 @@ export function GlobalSearch({ ctx, inputRef, scanRef }) {
     const exact = all.find((r) => r.exact);
     if (exact) return choose(exact);
     if (all.length === 1) return choose(all[0]);
-    if (all.length > 1) return ctx.go("find", null, { q: text.trim() });
-    finish(false, `Nothing matches “${text.trim()}”. Check the label and try again.`);
+    // Several matches, or none in the example data: the Find page also looks in the live backend
+    // (ingredient lots, production and meal batches, units) and opens an exact code directly
+    setQ("");
+    setOpen(false);
+    ctx.go("find", null, { q: text.trim() });
   };
   // Scans typed while focus is elsewhere arrive here from App
   useEffect(() => {

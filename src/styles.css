@@ -3367,3 +3367,25 @@ a.btn {
 .sim-note {
   margin-bottom: 12px;
 }
+
+/* Find: camera and what a scanned label is */
+.find-cam {
+  max-width: 420px;
+  width: 100%;
+  margin-inline: auto;
+}
+.btn.tone-bad {
+  color: var(--bad-text);
+}
+/* Filter tabs inside a card wrap on a phone instead of hiding the last ones off-screen */
+@media (max-width: 640px) {
+  .card .segmented {
+    flex-wrap: wrap;
+  }
+}
+.expiry-row {
+  align-items: center;
+}
+.expiry-row input[type="number"] {
+  flex: 0 1 120px;
+}
