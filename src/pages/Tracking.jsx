@@ -16,7 +16,6 @@ import {
   contents,
   fmtQty,
   historyCsv,
-  isCode,
   kindLabel,
   missingInputs,
   stageOf,
@@ -29,6 +28,7 @@ import {
   useTracking,
 } from "../lib/tracking.js";
 import BatchForm, { InputsPicker } from "../components/BatchForm.jsx";
+import { codeError, deviceError, passwordError, textError, usernameError } from "../lib/validate.js";
 import DataTable from "../components/DataTable.jsx";
 import SignIn from "../components/SignIn.jsx";
 import { Segmented, Skeleton } from "../components/UI.jsx";
@@ -1030,7 +1030,9 @@ function ManageUnits({ auth, data, tick, run, print, patch }) {
             className="btn btn-quiet btn-sm"
             onClick={() => {
               const d = window.prompt(`Sensor device ID for ${u.name} (as in Sensor readings; empty = none)`, u.device ?? "");
-              if (d !== null) patch(`/api/containers/${enc(u.code)}`, { device: d.trim() }, `Sensor of ${u.name} updated`);
+              if (d === null) return;
+              if (deviceError(d)) return run(() => Promise.reject(new Error(`Sensor device ID "${d.trim()}": ${deviceError(d)}`)));
+              patch(`/api/containers/${enc(u.code)}`, { device: d.trim() }, `Sensor of ${u.name} updated`);
             }}
           >
             Sensor
@@ -1053,10 +1055,10 @@ function ManageUnits({ auth, data, tick, run, print, patch }) {
       </div>
       <AddForm
         fields={[
-          { k: "code", label: "Code (on the label)", placeholder: "T-07", code: true },
-          { k: "name", label: "Name", placeholder: "Truck T-07" },
+          { k: "code", label: "Code (on the label)", placeholder: "T-07", code: true, max: 40, check: (x) => codeError(x, (units.rows ?? []).some((u) => u.code === cleanCode(x))) },
+          { k: "name", label: "Name", placeholder: "Truck T-07", max: 80, check: (x) => textError(x, { max: 80, label: "Name" }) },
           { k: "kind", label: "Type", options: UNIT_KINDS, initial: "truck" },
-          { k: "device", label: "Sensor device ID (optional)", placeholder: "C05", list: data.devices.map((d) => d.device), optional: true },
+          { k: "device", label: "Sensor device ID (optional)", placeholder: "C05", list: data.devices.map((d) => d.device), optional: true, max: 100, check: deviceError },
         ]}
         submit={(v) => run(() => auth.call("/api/containers", { method: "POST", body: { ...v, device: v.device || null } }), `Unit ${cleanCode(v.code)} added`)}
         button="Add unit"
@@ -1187,7 +1189,9 @@ function ManageAccounts({ auth, tick, run, patch }) {
               className="btn btn-quiet btn-sm"
               onClick={() => {
                 const pw = window.prompt(`New password for ${u.name} (8+ characters)`);
-                if (pw) patch(`/api/users/${encodeURIComponent(u.username)}`, { password: pw }, `Password of ${u.name} changed; they are signed out`);
+                if (!pw) return;
+                if (passwordError(pw)) return run(() => Promise.reject(new Error(`Password not changed: ${passwordError(pw)}`)));
+                patch(`/api/users/${encodeURIComponent(u.username)}`, { password: pw }, `Password of ${u.name} changed; they are signed out`);
               }}
             >
               Reset password
@@ -1204,10 +1208,10 @@ function ManageAccounts({ auth, tick, run, patch }) {
       <h2>Accounts</h2>
       <AddForm
         fields={[
-          { k: "username", label: "Username", placeholder: "ali" },
-          { k: "name", label: "Name", placeholder: "Ali Hassan" },
+          { k: "username", label: "Username", placeholder: "ali", max: 40, check: (x) => (usernameError(x) ? `Username: ${usernameError(x)}` : (users.rows ?? []).some((u) => u.username === x.trim().toLowerCase()) ? `${x.trim().toLowerCase()} exists already` : null) },
+          { k: "name", label: "Name", placeholder: "Ali Hassan", max: 80, check: (x) => textError(x, { max: 80, label: "Name" }) },
           { k: "role", label: "Role", options: [["logger", "Data logger"], ["admin", "Admin"]], initial: "logger" },
-          { k: "password", label: "Password (8+)", type: "password" },
+          { k: "password", label: "Password (8+)", type: "password", max: 200, check: passwordError },
         ]}
         submit={(v) => run(() => auth.call("/api/users", { method: "POST", body: { ...v, username: v.username.trim().toLowerCase() } }), `Account ${v.username} added`)}
         button="Add account"
@@ -1223,7 +1227,9 @@ function AddForm({ fields, submit, button }) {
   const blank = () => Object.fromEntries(fields.map((f) => [f.k, f.initial ?? ""]));
   const [v, setV] = useState(blank);
   const [busy, setBusy] = useState(false);
-  const missing = fields.some((f) => !f.optional && !String(v[f.k]).trim()) || fields.some((f) => f.code && !isCode(v[f.k]));
+  // f.check(value) -> message or null; shown once something is typed
+  const errs = Object.fromEntries(fields.map((f) => [f.k, String(v[f.k]).trim() ? (f.check?.(v[f.k]) ?? null) : null]));
+  const missing = fields.some((f) => !f.optional && !String(v[f.k]).trim()) || Object.values(errs).some(Boolean);
   return (
     <form
       className="add-form"
@@ -1255,7 +1261,10 @@ function AddForm({ fields, submit, button }) {
                 onChange={(e) => setV({ ...v, [f.k]: f.code ? e.target.value.toUpperCase() : e.target.value })}
                 list={f.list ? `dl-${f.k}` : undefined}
                 autoComplete={f.type === "password" ? "new-password" : "off"}
+                maxLength={f.max}
+                aria-invalid={Boolean(errs[f.k])}
               />
+              {errs[f.k] && <span className="field-hint tone-bad">{errs[f.k]}</span>}
               {f.list && (
                 <datalist id={`dl-${f.k}`}>
                   {f.list.map((x) => (

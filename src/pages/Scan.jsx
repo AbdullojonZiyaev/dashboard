@@ -126,8 +126,9 @@ function Scanner({ auth, route }) {
       data.refresh();
       return b;
     } catch (e) {
-      setFlash({ tone: "critical", text: e.message });
-      return false;
+      // Shown next to the Register button, where the person is looking
+      setFlash(null);
+      return { error: e.message };
     }
   };
 

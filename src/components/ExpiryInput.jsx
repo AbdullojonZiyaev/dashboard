@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { fmtDateTime } from "../lib/format.js";
 import { Segmented } from "./UI.jsx";
+import { numberKeys } from "../lib/validate.js";
 
 // Use-by: either pick a date (and an optional time, 23:59 if left empty),
 // or say how many days from now (shelf life), e.g. 3 days.
@@ -80,7 +81,7 @@ export default function ExpiryInput({ label, value, onChange }) {
       {mode === "days" ? (
         <>
           <div className="expiry-row">
-            <input type="number" inputMode="decimal" min="0" step="any" value={days} onChange={(e) => emitDays(e.target.value)} placeholder="3" aria-label="Days from now" />
+            <input type="number" inputMode="decimal" min="0" max="3650" step="any" value={days} onKeyDown={numberKeys} onChange={(e) => emitDays(e.target.value)} placeholder="3" aria-label="Days from now" aria-invalid={value === BAD} />
             <span className="muted">days</span>
           </div>
           <div className="expiry-quick">
@@ -136,7 +137,7 @@ export default function ExpiryInput({ label, value, onChange }) {
       <span className={`field-hint ${value === BAD || (hoursLeft !== null && hoursLeft < 0) ? "tone-bad" : ""}`}>
         {value === BAD
           ? mode === "days"
-            ? "Type a number of days above 0."
+            ? "Days must be more than 0 (and at most 3650)."
             : "Finish the date (day, month and year)."
           : at
             ? `Use by ${fmtDateTime(at / 1000)} · ${left(hoursLeft)}${mode === "date" && !time ? " (time not set: 23:59)" : ""}`

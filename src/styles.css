@@ -3389,3 +3389,10 @@ a.btn {
 .expiry-row input[type="number"] {
   flex: 0 1 120px;
 }
+.bf-chosen .bf-row-err {
+  grid-column: 1 / -1;
+  margin-top: -2px;
+}
+input[aria-invalid="true"] {
+  border-color: var(--bad-text) !important;
+}
