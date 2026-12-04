@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { AlertTriangle, Archive, ArchiveRestore, ArrowRight, Download, Link2, Plane, Printer, QrCode, Search, Smartphone, Trash2 } from "lucide-react";
-import { useLiveSpec } from "../lib/backend.js";
+import { AlertTriangle, Archive, ArchiveRestore, ArrowRight, Download, FileText, Link2, Plane, Printer, QrCode, Search, Smartphone, Trash2 } from "lucide-react";
+import { isFault, statusLabel, useLiveSpec } from "../lib/backend.js";
 import { fmtAgo, fmtDateTime, fmtNum, fmtSpan, fmtTime, plural } from "../lib/format.js";
 import { downloadBlob } from "../lib/export.js";
+import { downloadTraceReport } from "../lib/batchReport.js";
 import { buildHash, setParams } from "../lib/router.js";
 import { batchLabel, printLabels, unitLabel } from "../lib/labels.js";
 import {
@@ -126,7 +127,8 @@ function Contents({ data, route }) {
   const kinds = UNIT_KINDS.filter(([k]) => units.some((u) => u.kind === k));
   const shown = kind === "all" ? units : units.filter((u) => u.kind === kind);
   const inUnits = units.reduce((n, u) => n + u.batches.length, 0);
-  const hot = units.filter((u) => Number.isFinite(u.sensor?.temperature) && (u.sensor.temperature > liveSpec.usl || u.sensor.temperature < liveSpec.lsl));
+  const hot = units.filter((u) => !isFault(u.sensor?.status) && Number.isFinite(u.sensor?.temperature) && (u.sensor.temperature > liveSpec.usl || u.sensor.temperature < liveSpec.lsl));
+  const faulty = units.filter((u) => isFault(u.sensor?.status));
   const lastScan = data.moves[0];
   const now = Date.now() / 1000;
 
@@ -149,6 +151,7 @@ function Contents({ data, route }) {
             Outside {liveSpec.lsl}–{liveSpec.usl} °C
           </span>
           <span className="stat-value">{hot.length}</span>
+          {faulty.length > 0 && <span className="small tone-bad">{faulty.length} with a sensor error</span>}
         </div>
         <div className="stat">
           <span className="stat-label">Batches in a unit</span>
@@ -198,7 +201,9 @@ function Contents({ data, route }) {
 
 export function UnitCard({ u, spec, now, compact }) {
   const t = u.sensor?.temperature;
-  const bad = Number.isFinite(t) && spec && (t > spec.usl || t < spec.lsl);
+  const fault = isFault(u.sensor?.status);
+  const bad = fault || (Number.isFinite(t) && spec && (t > spec.usl || t < spec.lsl));
+  const lastOk = u.sensor && Number.isFinite(u.sensor.last_ok_temperature) ? `last good ${fmtNum(u.sensor.last_ok_temperature, 1, " °C")} ${fmtAgo(tsOf(u.sensor.last_ok_at), now)}` : "no good reading yet";
   const counts = STAGES.map((s) => [s, u.batches.filter((b) => (b.stage ?? "meal") === s.key).length]).filter(([, n]) => n);
   return (
     <section className={`card unit-card ${bad ? "unit-bad" : ""}`} aria-label={u.name}>
@@ -210,7 +215,11 @@ export function UnitCard({ u, spec, now, compact }) {
             · {kindLabel(u.kind)} · {u.code}
           </span>
         </span>
-        {u.sensor ? (
+        {fault ? (
+          <span className="unit-temp tone-bad" title={`Sensor ${u.device} reports ${u.sensor.status}, ${fmtDateTime(tsOf(u.sensor.last_seen))}`}>
+            {statusLabel(u.sensor.status)} <span className="muted small">{lastOk}</span>
+          </span>
+        ) : u.sensor ? (
           <span className={`unit-temp ${bad ? "tone-bad" : ""}`} title={`Sensor ${u.device}, ${fmtDateTime(tsOf(u.sensor.last_seen))}`}>
             {fmtNum(t, 1, " °C")} <span className="muted small">{fmtAgo(tsOf(u.sensor.last_seen), now)}</span>
           </span>
@@ -542,6 +551,34 @@ function TraceTree({ node, dir, unitName }) {
   );
 }
 
+// Download the trace of one batch as a PDF (Reports has the same)
+function TraceReportButton({ batch, batches, spec }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState(null);
+  return (
+    <>
+      <button
+        className="btn btn-secondary btn-sm"
+        disabled={busy}
+        onClick={async () => {
+          setBusy(true);
+          setError(null);
+          try {
+            await downloadTraceReport({ batch, batches, spec });
+          } catch (e) {
+            setError(e.message);
+          } finally {
+            setBusy(false);
+          }
+        }}
+      >
+        <FileText size={16} /> {busy ? "Preparing…" : "Trace report"}
+      </button>
+      {error && <span className="tone-bad small">{error}</span>}
+    </>
+  );
+}
+
 export function BatchJourney({ batch, batches, units }) {
   const [spec] = useLiveSpec();
   const moves = usePoll(() => api(`/api/assignments?batch=${encodeURIComponent(batch.code)}&limit=1000`), [batch.code]);
@@ -613,6 +650,7 @@ export function BatchJourney({ batch, batches, units }) {
             <button className="btn btn-secondary btn-sm" onClick={download} disabled={!stays.length}>
               <Download size={16} /> Moves CSV
             </button>
+            <TraceReportButton batch={batch} batches={batches} spec={spec} />
           </span>
         </div>
         <dl className="facts history-facts">

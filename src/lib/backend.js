@@ -3,7 +3,7 @@
 // setup is needed. Set VITE_BACKEND_URL to call the API somewhere else.
 
 import { useEffect, useState } from "react";
-import { usePref } from "./prefs.js";
+import { readPref, writePref } from "./prefs.js";
 
 export const BACKEND = import.meta.env.VITE_BACKEND_URL || "/backend";
 const POLL_MS = 10_000;
@@ -92,8 +92,69 @@ export function useBackendHistory(enabled, windowS) {
   return state;
 }
 
-// USL / LSL for the live backend sensor. The current test sensor is not in a fridge, so the
-// food-safety limits (0–5 °C) don't apply; these default to a room-temperature range and
-// can be changed on the Control chart page (saved in this browser).
+// USL / LSL for the live backend sensors: one safe range shared by everyone, stored in the backend
+// (GET/PATCH /api/settings/safe-range). Alerts are raised against it by the backend. Until it has
+// loaded (or when the backend can't be reached) the last range seen in this browser is used.
+// The default is a room-temperature range because the current test sensor is not in a fridge.
 export const LIVE_SPEC_DEFAULT = { lsl: 20, usl: 25 };
-export const useLiveSpec = () => usePref("liveSpec", LIVE_SPEC_DEFAULT);
+const SPEC_POLL_MS = 60_000;
+let specCache = readPref("liveSpec", LIVE_SPEC_DEFAULT);
+const specListeners = new Set();
+let specTimer = null;
+
+function setSpec(next) {
+  specCache = next;
+  writePref("liveSpec", { lsl: next.lsl, usl: next.usl });
+  for (const fn of specListeners) fn(next);
+}
+async function loadSpec() {
+  try {
+    const res = await fetch(`${BACKEND}/api/settings/safe-range`, { headers: { Accept: "application/json" } });
+    if (!res.ok) return;
+    const s = await res.json();
+    if (Number.isFinite(s?.lsl) && Number.isFinite(s?.usl) && (s.lsl !== specCache.lsl || s.usl !== specCache.usl || s.updated_at !== specCache.updated_at)) setSpec(s);
+  } catch {
+    // offline: keep the last range
+  }
+}
+// Saves the shared range (admins only). Throws with the backend's message.
+export async function saveLiveSpec({ lsl, usl }, token) {
+  const res = await fetch(`${BACKEND}/api/settings/safe-range`, {
+    method: "PATCH",
+    headers: { Accept: "application/json", "Content-Type": "application/json", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+    body: JSON.stringify({ lsl, usl }),
+  }).catch(() => {
+    throw new Error("Can't reach the server. Check the connection and try again.");
+  });
+  const data = await res.json().catch(() => null);
+  if (!res.ok) throw new Error(typeof data?.detail === "string" ? data.detail : `${res.status} error`);
+  setSpec(data);
+  return data;
+}
+export const refreshLiveSpec = loadSpec;
+
+// [spec, refresh]: spec is { lsl, usl, updated_at?, updated_by? }
+export function useLiveSpec() {
+  const [spec, set] = useState(specCache);
+  useEffect(() => {
+    specListeners.add(set);
+    set(specCache);
+    if (specListeners.size === 1) {
+      loadSpec();
+      specTimer = setInterval(loadSpec, SPEC_POLL_MS);
+    }
+    return () => {
+      specListeners.delete(set);
+      if (!specListeners.size) clearInterval(specTimer);
+    };
+  }, []);
+  return [spec, loadSpec];
+}
+
+// The status a node reports for a sensor: NORMAL, or a fault such as SENSOR_ERROR (then no values)
+export const isFault = (status) => Boolean(status) && status !== "NORMAL";
+export function statusLabel(status) {
+  if (!status || status === "NORMAL") return "Normal";
+  const words = status.replace(/_/g, " ").toLowerCase();
+  return words.charAt(0).toUpperCase() + words.slice(1);
+}

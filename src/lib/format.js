@@ -44,3 +44,4 @@ export function fmtDuration(s) {
 export const fmtNum = (v, digits = 1, unit = "") => (Number.isFinite(v) ? `${v.toFixed(digits)}${unit}` : "–");
 export const fmtTemp = (v) => fmtNum(v, 1, " °C");
 export const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+export const fmtDateTimeSec = (ts) => (ts ? `${dayFmt.format(new Date(ts * 1000))}, ${fmtTimeSec(ts)}` : "–");

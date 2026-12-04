@@ -3,8 +3,9 @@ import { sensorLabel } from "../lib/alerts.js";
 import { STATUS } from "../lib/describe.js";
 import { fmtDateTime, fmtNum, fmtSpan, fmtTime } from "../lib/format.js";
 import { setParams } from "../lib/router.js";
-import { useState } from "react";
-import { BACKEND, BACKEND_SENSOR, LIVE_SPEC_DEFAULT, useBackendHistory, useLiveSpec } from "../lib/backend.js";
+import { useEffect, useState } from "react";
+import { BACKEND, BACKEND_SENSOR, saveLiveSpec, useBackendHistory, useLiveSpec } from "../lib/backend.js";
+import { useSession } from "../lib/tracking.js";
 import { SAMPLE_OPTIONS, SPC, controlChart, spec } from "../lib/spc.js";
 import { Code, StatusBadge, StatusIcon } from "../components/Badges.jsx";
 import ControlChart from "../components/ControlChart.jsx";
@@ -42,7 +43,7 @@ export default function Control({ ctx }) {
   const rangeKey = PERIODS.some(([k]) => k === p.range) ? p.range : defaultRange;
   const rangeS = rangeKey === "all" ? Infinity : Number(rangeKey);
   const backend = useBackendHistory(source === "current", Math.max(SPC.baselineS, rangeS));
-  const [liveSpec, setLiveSpec] = useLiveSpec();
+  const [liveSpec] = useLiveSpec();
   const specLimits = source === "current" ? liveSpec : spec();
   const sampleS = Number(p.every) || SAMPLE_OPTIONS[1].s;
   // The backend stamps readings with the real time; the simulation has its own clock
@@ -188,7 +189,7 @@ export default function Control({ ctx }) {
           <span className="muted small">calculated from sensor data</span>
         </div>
         {source === "current" ? (
-          <SpecEditor value={liveSpec} onChange={setLiveSpec} />
+          <SpecEditor value={liveSpec} />
         ) : (
           <div className="stat">
             <span className="stat-label">Specification limits (LSL – USL)</span>
@@ -288,37 +289,69 @@ export default function Control({ ctx }) {
   );
 }
 
-// USL / LSL for the live sensor: typed in, applied when both are numbers and LSL < USL
-function SpecEditor({ value, onChange }) {
+// USL / LSL for the live sensors: one range for everyone, kept in the backend, which raises the
+// alerts against it. Admins change it here; others see who set it.
+function SpecEditor({ value }) {
+  const { user, session } = useSession();
   const [draft, setDraft] = useState({ lsl: String(value.lsl), usl: String(value.usl) });
+  const [msg, setMsg] = useState(null);
+  const [busy, setBusy] = useState(false);
+  // Follow changes made elsewhere (another admin, another tab)
+  useEffect(() => setDraft({ lsl: String(value.lsl), usl: String(value.usl) }), [value.lsl, value.usl]);
   const lsl = Number.parseFloat(draft.lsl);
   const usl = Number.parseFloat(draft.usl);
-  const valid = Number.isFinite(lsl) && Number.isFinite(usl) && lsl < usl;
-  const edit = (k) => (e) => {
-    const next = { ...draft, [k]: e.target.value };
-    setDraft(next);
-    const l = Number.parseFloat(next.lsl);
-    const u = Number.parseFloat(next.usl);
-    if (Number.isFinite(l) && Number.isFinite(u) && l < u) onChange({ lsl: l, usl: u });
+  const error =
+    !Number.isFinite(lsl) || !Number.isFinite(usl)
+      ? "Enter both limits"
+      : lsl < -60 || usl > 125
+        ? "Limits must be between −60 and 125 °C"
+        : usl - lsl < 0.5
+          ? "USL must be at least 0.5 °C above LSL"
+          : null;
+  const changed = Number.isFinite(lsl) && Number.isFinite(usl) && (lsl !== value.lsl || usl !== value.usl);
+  const admin = user?.role === "admin";
+  const save = async () => {
+    setBusy(true);
+    setMsg(null);
+    try {
+      await saveLiveSpec({ lsl, usl }, session?.token);
+      setMsg({ ok: true, text: "Saved for everyone. Alerts use it from the next reading." });
+    } catch (e) {
+      setMsg({ ok: false, text: `Not saved: ${e.message}` });
+    } finally {
+      setBusy(false);
+    }
   };
-  const reset = () => {
-    setDraft({ lsl: String(LIVE_SPEC_DEFAULT.lsl), usl: String(LIVE_SPEC_DEFAULT.usl) });
-    onChange(LIVE_SPEC_DEFAULT);
-  };
+  const setBy = value.updated_by ? `set by ${value.updated_by}${value.updated_at ? `, ${fmtDateTime(Date.parse(value.updated_at) / 1000)}` : ""}` : "shared by everyone";
+  if (!admin) {
+    return (
+      <div className="stat">
+        <span className="stat-label">Specification limits (LSL – USL)</span>
+        <span className="stat-value stat-big">
+          {value.lsl} – {value.usl}°C
+        </span>
+        <span className="muted small">
+          Alerts use this range · {setBy}. Only an admin (signed in on Batch tracking) can change it.
+        </span>
+      </div>
+    );
+  }
   return (
-    <div className={`stat ${valid ? "" : "stat-bad"}`}>
+    <div className={`stat ${error ? "stat-bad" : ""}`}>
       <span className="stat-label">Specification limits (LSL – USL)</span>
       <span className="spec-edit">
-        <input type="number" step="0.5" inputMode="decimal" aria-label="LSL in °C" value={draft.lsl} onChange={edit("lsl")} />
+        <input type="number" step="0.5" inputMode="decimal" aria-label="LSL in °C" aria-invalid={!!error} value={draft.lsl} onChange={(e) => setDraft({ ...draft, lsl: e.target.value })} />
         <span>–</span>
-        <input type="number" step="0.5" inputMode="decimal" aria-label="USL in °C" value={draft.usl} onChange={edit("usl")} />
+        <input type="number" step="0.5" inputMode="decimal" aria-label="USL in °C" aria-invalid={!!error} value={draft.usl} onChange={(e) => setDraft({ ...draft, usl: e.target.value })} />
         <span>°C</span>
+        {changed && (
+          <button className="btn btn-primary btn-sm" disabled={!!error || busy} onClick={save}>
+            {busy ? "Saving…" : "Save for everyone"}
+          </button>
+        )}
       </span>
-      <span className="muted small">
-        {valid ? "set for the live sensor · " : "LSL must be lower than USL · "}
-        <button className="link" onClick={reset}>
-          Reset to {LIVE_SPEC_DEFAULT.lsl}–{LIVE_SPEC_DEFAULT.usl} °C
-        </button>
+      <span className={`small ${msg && !msg.ok ? "tone-bad" : "muted"}`} role={msg ? "status" : undefined}>
+        {error ?? msg?.text ?? `Alerts use this range · ${setBy}`}
       </span>
     </div>
   );

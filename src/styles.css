@@ -2510,6 +2510,7 @@ kbd {
 }
 .spec-edit {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 6px;
   font-size: 22px;
@@ -3395,4 +3396,25 @@ a.btn {
 }
 input[aria-invalid="true"] {
   border-color: var(--bad-text) !important;
+}
+
+/* Reports: batch report options */
+.report-opts {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  width: 100%;
+}
+.report-opts select {
+  max-width: 100%;
+}
+.section-title {
+  margin: 12px 0 -6px;
+  font-size: var(--fs-section);
+}
+
+.spec-edit .btn {
+  font-size: 14px;
+  font-weight: 600;
 }

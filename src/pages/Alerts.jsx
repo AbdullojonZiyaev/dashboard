@@ -8,10 +8,11 @@ import { EmptyState, SidePanel, Skeleton } from "../components/UI.jsx";
 import TempChart, { SERIES } from "../components/TempChart.jsx";
 import { BACKEND_SENSOR } from "../lib/backend.js";
 import { sensorLabel } from "../lib/alerts.js";
-import { fmtQty } from "../lib/tracking.js";
+import { fmtQty, useSession } from "../lib/tracking.js";
+import SignIn from "../components/SignIn.jsx";
 
 const NO_GROUP = new Set(["temp", "expired", "packing", "door", "expiring"]);
-const FIXES = ["Moved the meals", "Closed the door", "Checked the temperature by hand", "Replaced or charged the battery", "Restarted or fixed the unit", "Discarded the batch", "Something else"];
+const FIXES = ["Moved the meals", "Closed the door", "Checked the temperature by hand", "Replaced or charged the battery", "Restarted or fixed the unit", "Fixed or replaced the sensor", "Discarded the batch", "Something else"];
 
 // Similar alerts become one row: "Weak signal on 2 units" (DESIGN.md §8)
 function group(list) {
@@ -31,10 +32,12 @@ function group(list) {
 export default function Alerts({ ctx }) {
   const { now, route } = ctx;
   const [seen, setSeen] = useState(() => new Set(ctx.openAlerts.map((a) => a.id)));
-  const firstLoad = seen.size === 0 && ctx.openAlerts.length > 0;
+  // Alerts that arrive while the page is still loading (the live ones come a moment later)
+  // are shown straight away; only later ones wait behind the "new alerts" pill
+  const [openedAt] = useState(() => Date.now());
   useEffect(() => {
-    if (firstLoad) setSeen(new Set(ctx.openAlerts.map((a) => a.id)));
-  }, [firstLoad]); // eslint-disable-line react-hooks/exhaustive-deps
+    if (Date.now() - openedAt < 5000) setSeen(new Set(ctx.openAlerts.map((a) => a.id)));
+  }, [ctx.openAlerts]); // eslint-disable-line react-hooks/exhaustive-deps
   if (!ctx.ready) return <Skeleton rows={6} />;
 
   const levels = ctx.view.severities;
@@ -93,7 +96,7 @@ export default function Alerts({ ctx }) {
           </summary>
           <ul className="alert-list">
             {handled.map((a) => (
-              <AlertRow key={a.id} a={a} now={now} onOpen={openOne} note={`Handled ${fmtAgo(ctx.handled[a.id].at, now)}: ${ctx.handled[a.id].note}`} />
+              <AlertRow key={a.id} a={a} now={now} onOpen={openOne} note={handledNote(ctx.handled[a.id], clock(a, now))} />
             ))}
           </ul>
         </details>
@@ -102,11 +105,18 @@ export default function Alerts({ ctx }) {
         <details className="alert-section folded">
           <summary>
             <ChevronRight size={16} className="fold-icon" /> Resolved <span className="count">{ctx.resolved.length}</span>
-            <span className="muted small"> the condition ended while the dashboard was open</span>
+            <span className="muted small"> ended: live sensors in the last 7 days, simulated ones while the dashboard was open</span>
           </summary>
           <ul className="alert-list">
             {ctx.resolved.map((a) => (
-              <AlertRow key={`${a.id}${a.endedAt}`} a={a} now={now} onOpen={openOne} note={`Ended ${fmtAgo(a.endedAt, now)}`} resolved />
+              <AlertRow
+                key={`${a.id}${a.endedAt}`}
+                a={a}
+                now={now}
+                onOpen={openOne}
+                note={`Ended ${fmtAgo(a.endedAt, clock(a, now))}${ctx.handled[a.id] ? ` · fixed by ${ctx.handled[a.id].by}` : a.live ? " · nothing recorded yet" : ""}`}
+                resolved
+              />
             ))}
           </ul>
         </details>
@@ -130,6 +140,7 @@ function AlertTitle({ a }) {
 
 // Live (backend) alerts run on the real clock, the simulated ones on the simulation's
 const clock = (a, now) => (a.live ? Date.now() / 1000 : now);
+const handledNote = (h, now) => `Handled ${fmtAgo(h.at, now)}${h.by ? ` by ${h.by}` : ""}: ${h.note}`;
 
 function AlertRow({ a, now: simNow, onOpen, active, note, resolved }) {
   const now = clock(a, simNow);
@@ -195,7 +206,27 @@ function AlertDetail({ a, ctx }) {
   const from = now - 3600;
   const affected = a.batchCodes ? a.batchCodes.map((c) => picture.states[c]).filter(Boolean) : a.batchCode ? [picture.states[a.batchCode]].filter(Boolean) : d ? batchesIn(picture.list, d.id) : [];
   const handled = ctx.handled[a.id];
-  const active = ctx.alerts.some((x) => x.id === a.id);
+  // Live alerts: what was done is recorded in the backend with the person's name, also after it ended
+  const auth = useSession();
+  const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState(null);
+  const active = a.live ? !a.endedAt : ctx.alerts.some((x) => x.id === a.id);
+  const canFix = a.live || active;
+  const saveLive = async (method, body) => {
+    setSaving(true);
+    setSaveError(null);
+    try {
+      await auth.call(`/api/alerts/${a.alertId}/handled`, { method, body });
+      await ctx.refreshLive();
+      setFixing(false);
+      ctx.toast({ text: method === "POST" ? "Marked as fixed, for everyone, with your name." : "Undone." });
+    } catch (e) {
+      setSaveError(e.message);
+    } finally {
+      setSaving(false);
+    }
+  };
+  const mayUndo = !a.live || (auth.user && (auth.user.role === "admin" || auth.user.name === handled?.by));
   const sensorIds = d ? Object.keys(d.sensors).filter((id) => !a.sensorId || id === a.sensorId) : [];
 
   return (
@@ -206,7 +237,7 @@ function AlertDetail({ a, ctx }) {
         <p className="muted small">
           {a.place}
           {a.since && ` · started ${fmtDateTime(a.since)} (${fmtSpan(now - a.since)} ago)`}
-          {!active && " · this has ended"}
+          {!active && (a.endedAt ? ` · ended ${fmtDateTime(a.endedAt)} (lasted ${fmtSpan(a.endedAt - a.since)})` : " · this has ended")}
         </p>
       </section>
 
@@ -219,7 +250,7 @@ function AlertDetail({ a, ctx }) {
 
       {a.live && a.liveBatches?.length > 0 && (
         <section>
-          <h3>Batches inside</h3>
+          <h3>{a.endedAt ? "Batches that were inside" : "Batches inside"}</h3>
           <ul className="inside">
             {a.liveBatches.map((b) => (
               <li key={b.code}>
@@ -288,16 +319,23 @@ function AlertDetail({ a, ctx }) {
       <section className="detail-actions">
         {handled ? (
           <div className="handled-note">
-            <StatusIcon status="ok" /> Marked as handled {fmtAgo(handled.at, now)}: {handled.note}
-            <button className="btn btn-quiet btn-sm" onClick={() => ctx.unhandle(a)}>
-              Undo
-            </button>
+            <StatusIcon status="ok" /> Marked as fixed {fmtAgo(handled.at, now)}
+            {handled.by ? ` by ${handled.by}` : ""}
+            {a.live ? ` (${fmtDateTime(handled.at)})` : ""}: {handled.note}
+            {mayUndo && (
+              <button className="btn btn-quiet btn-sm" disabled={saving} onClick={() => (a.live ? saveLive("DELETE") : ctx.unhandle(a))}>
+                Undo
+              </button>
+            )}
           </div>
+        ) : fixing && a.live && !auth.user ? (
+          <SignIn login={auth.login} title="Sign in to record what was done" note="It's saved for everyone, with your name." />
         ) : fixing ? (
           <form
             className="fix-form"
             onSubmit={(e) => {
               e.preventDefault();
+              if (a.live) return saveLive("POST", { action: fix, note: note.trim() || null });
               ctx.markHandled(a, note.trim() ? `${fix}. ${note.trim()}` : fix);
               setFixing(false);
             }}
@@ -314,20 +352,22 @@ function AlertDetail({ a, ctx }) {
               <span className="field-label">
                 Note <span className="muted">(optional)</span>
               </span>
-              <input value={note} onChange={(e) => setNote(e.target.value)} placeholder="For example: moved to Trolley C-105" />
-              <span className="field-hint">Saved in this browser only. Sharing with the team needs the backend.</span>
+              <input value={note} maxLength={500} onChange={(e) => setNote(e.target.value)} placeholder="For example: moved to Trolley C-105" />
+              <span className="field-hint">{a.live ? `Saved for everyone, as ${auth.user?.name}.` : "Simulated alert: saved in this browser only."}</span>
             </label>
             <div className="row-gap">
-              <button className="btn btn-primary">Mark as fixed</button>
+              <button className="btn btn-primary" disabled={saving}>
+                {saving ? "Saving…" : "Mark as fixed"}
+              </button>
               <button type="button" className="btn btn-quiet" onClick={() => setFixing(false)}>
                 Cancel
               </button>
             </div>
           </form>
         ) : (
-          active && (
+          canFix && (
             <button className="btn btn-primary" onClick={() => setFixing(true)}>
-              Mark as fixed
+              {active ? "Mark as fixed" : "Record what was done"}
             </button>
           )
         )}
@@ -355,6 +395,11 @@ function AlertDetail({ a, ctx }) {
           <button className="btn btn-secondary" onClick={() => ctx.go("batches", null, { view: "expiring" })}>
             See the batches
           </button>
+        )}
+        {saveError && (
+          <p className="error" role="alert">
+            Not saved: {saveError}
+          </p>
         )}
       </section>
     </div>

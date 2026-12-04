@@ -1,8 +1,10 @@
-import { useMemo } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { deviceInfo } from "../data/registry.js";
-import { BACKEND, useBackendReadings, useLiveSpec } from "../lib/backend.js";
+import { BACKEND, statusLabel, useBackendReadings, useLiveSpec } from "../lib/backend.js";
 import { outOfRange } from "../lib/alerts.js";
-import { fmtDateTime, fmtNum, fmtTimeSec, plural } from "../lib/format.js";
+import { fmtDateTime, fmtDateTimeSec, fmtNum, fmtSpan, fmtTimeSec, plural } from "../lib/format.js";
+import { networkStats, resetText, RESETS, signalWord } from "../lib/network.js";
+import { api } from "../lib/tracking.js";
 import { setParams } from "../lib/router.js";
 import { Code, StatusIcon } from "../components/Badges.jsx";
 import DataTable from "../components/DataTable.jsx";
@@ -25,14 +27,14 @@ const COMPARE = [
   ["Temperature", "part", "yes", "One value per unit today; the full message has one per sensor (trucks have two)"],
   ["Humidity", "part", "yes", "Same as temperature"],
   ["Time the reading was taken", "no", "yes", "Today only the time the server received it. Readings sent late after a network drop get the wrong time"],
-  ["Sequence number", "no", "yes", "Finding lost and duplicate messages"],
+  ["Sequence number", "yes", "yes", "Finding lost and duplicate messages (seq, optional)"],
   ["Door open / closed", "no", "yes", "Door alerts and the door bands on charts"],
   ["Battery and power", "no", "yes", "Low-battery and power-dip alerts"],
-  ["Signal strength", "no", "yes", "Weak-signal warnings"],
+  ["Signal strength", "yes", "yes", "Network quality per sensor (rssi, last_send_ms, wifi_reconnects; optional)"],
   ["GPS position", "no", "yes", "Where a truck is"],
   ["SD card and buffered messages", "no", "yes", "Showing data that arrived late"],
-  ["Sensor health (CRC, heater, errors)", "no", "yes", "Faulty-sensor alerts"],
-  ["Boot and diagnostic messages", "no", "yes", "Restart alerts, firmware version"],
+  ["Sensor health (CRC, heater, errors)", "part", "yes", "Faulty-sensor alerts (status, e.g. SENSOR_ERROR)"],
+  ["Boot and diagnostic messages", "part", "yes", "Restarts and why (uptime_s, reset_reason), free memory (free_heap); no firmware version yet"],
 ];
 const CMP_WORD = { yes: "Yes", no: "No", part: "Partly" };
 
@@ -104,16 +106,19 @@ function CurrentView({ ctx }) {
       key: "received",
       label: "received_at",
       render: (r) => (
-        <span title={fmtDateTime(r.received)}>
-          {fmtTimeSec(r.received)}
-          {r.late && <span className="tone-warn small"> · measured {fmtTimeSec(r.late)}, sent late</span>}
+        <span>
+          {fmtDateTimeSec(r.received)}
+          {r.late && <span className="tone-warn small"> · measured {fmtDateTimeSec(r.late)}, sent late</span>}
         </span>
       ),
       sort: (r) => r.received,
     },
     { key: "device", label: "device", render: (r) => <Code>{r.device}</Code>, sort: (r) => r.device },
-    { key: "t", label: "temperature", align: "right", render: (r) => <span className={(live ? r.temperature < liveSpec.lsl || r.temperature > liveSpec.usl : outOfRange(r.temperature)) ? "tone-bad strong" : ""}>{fmtNum(r.temperature, 2, " °C")}</span>, sort: (r) => r.temperature },
-    { key: "rh", label: "humidity", align: "right", render: (r) => fmtNum(r.humidity, 1, " %"), sort: (r) => r.humidity },
+    { key: "status", label: "status", render: (r) => (r.status && r.status !== "NORMAL" ? <span className="tone-bad strong">{statusLabel(r.status)}</span> : <span className="muted">{r.status ?? "NORMAL"}</span>), sort: (r) => r.status ?? "" },
+    { key: "t", label: "temperature", align: "right", render: (r) => (Number.isFinite(r.temperature) ? <span className={(live ? r.temperature < liveSpec.lsl || r.temperature > liveSpec.usl : outOfRange(r.temperature)) ? "tone-bad strong" : ""}>{fmtNum(r.temperature, 2, " °C")}</span> : <span className="muted">no value</span>), sort: (r) => r.temperature ?? -Infinity },
+    { key: "rh", label: "humidity", align: "right", render: (r) => (Number.isFinite(r.humidity) ? fmtNum(r.humidity, 1, " %") : <span className="muted">no value</span>), sort: (r) => r.humidity ?? -Infinity },
+    { key: "rssi", label: "rssi", align: "right", render: (r) => (Number.isFinite(r.rssi) ? <span className={r.rssi < -80 ? "tone-bad" : r.rssi < -70 ? "tone-warn" : ""} title={signalWord(r.rssi)}>{r.rssi} dBm</span> : <span className="muted">–</span>), sort: (r) => r.rssi ?? -Infinity },
+    { key: "send", label: "last_send_ms", align: "right", render: (r) => (Number.isFinite(r.last_send_ms) ? `${r.last_send_ms} ms` : <span className="muted">–</span>), sort: (r) => r.last_send_ms ?? -Infinity },
     { key: "source", label: "source", render: (r) => r.source },
   ];
 
@@ -149,7 +154,7 @@ function CurrentView({ ctx }) {
         </div>
         <div className="stat">
           <span className="stat-label">Newest</span>
-          <span className="stat-value">{rows[0] ? fmtTimeSec(rows[0].received) : "–"}</span>
+          <span className="stat-value">{rows[0] ? fmtDateTimeSec(rows[0].received) : "–"}</span>
         </div>
         {!live && (
           <div className={`stat ${lateCount ? "stat-warn" : ""}`}>
@@ -158,6 +163,8 @@ function CurrentView({ ctx }) {
           </div>
         )}
       </div>
+
+      {live && <NetworkHealth devices={backend.devices.map((d) => d.device)} only={p.unit} />}
 
       <div className="toolbar">
         <FilterSelect label="Device" value={p.unit} options={devices.map((d) => [d, d])} onChange={(x) => setParams(route, { unit: x })} />
@@ -169,6 +176,117 @@ function CurrentView({ ctx }) {
         <DataTable label="Readings" columns={columns} rows={rows.slice(0, 300)} rowKey={(r) => r.id} keyboard={false} defaultSort={{ key: "received", dir: "desc" }} empty="No readings yet." />
       </section>
     </>
+  );
+}
+
+// Network quality and node health per live sensor over the last 24 h (see lib/network.js)
+const NET_WINDOW_S = 24 * 3600;
+function useNetwork(devices) {
+  const [state, setState] = useState({ byDevice: {}, error: null });
+  const key = devices.join(",");
+  useEffect(() => {
+    if (!devices.length) return;
+    let stop = false;
+    const load = async () => {
+      const since = encodeURIComponent(new Date(Date.now() - NET_WINDOW_S * 1000).toISOString());
+      try {
+        const lists = await Promise.all(devices.map((d) => api(`/api/readings?device=${encodeURIComponent(d)}&since=${since}&limit=5000`)));
+        if (!stop) setState({ byDevice: Object.fromEntries(devices.map((d, i) => [d, networkStats(lists[i])])), error: null });
+      } catch (e) {
+        if (!stop) setState((s) => ({ ...s, error: e.message }));
+      }
+    };
+    load();
+    const t = setInterval(load, 60_000);
+    return () => {
+      stop = true;
+      clearInterval(t);
+    };
+  }, [key]); // eslint-disable-line react-hooks/exhaustive-deps
+  return state;
+}
+
+const TONE = { good: "tone-good", fair: "tone-warn", poor: "tone-bad", unknown: "muted" };
+const kb = (b) => `${Math.round(b / 1024)} KB`;
+
+function NetworkHealth({ devices, only }) {
+  const shown = only ? devices.filter((d) => d === only) : devices;
+  const { byDevice, error } = useNetwork(shown);
+  const rows = shown.map((device) => ({ device, s: byDevice[device] })).filter((r) => r.s);
+  const dash = <span className="muted">–</span>;
+  const columns = [
+    { key: "device", label: "Sensor", render: (r) => <Code>{r.device}</Code>, sort: (r) => r.device },
+    {
+      key: "q",
+      label: "Network",
+      render: (r) => (
+        <span className={`strong ${TONE[r.s.quality.level]}`} title={r.s.quality.reasons.join("; ")}>
+          {r.s.quality.label}
+          {r.s.quality.reasons.length > 0 && <span className="small muted"> · {r.s.quality.reasons[0]}</span>}
+        </span>
+      ),
+      sort: (r) => ["poor", "fair", "unknown", "good"].indexOf(r.s.quality.level),
+    },
+    {
+      key: "rssi",
+      label: "Signal",
+      render: (r) =>
+        r.s.rssi ? (
+          <span title={`Average ${Math.round(r.s.rssi.avg)} dBm, weakest ${r.s.rssi.min} dBm`}>
+            {r.s.rssi.last ?? "–"} dBm <span className="muted small">{signalWord(r.s.rssi.last ?? r.s.rssi.avg)} · avg {Math.round(r.s.rssi.avg)}, min {r.s.rssi.min}</span>
+          </span>
+        ) : (
+          dash
+        ),
+      sort: (r) => r.s.rssi?.avg ?? -Infinity,
+    },
+    {
+      key: "send",
+      label: "Send time",
+      render: (r) => (r.s.send ? <span title={`Slowest ${r.s.send.max} ms`}>{Math.round(r.s.send.avg)} ms <span className="muted small">avg · {r.s.send.p95} ms slowest 5 %</span></span> : dash),
+      sort: (r) => r.s.send?.avg ?? -Infinity,
+    },
+    {
+      key: "lost",
+      label: "Messages",
+      render: (r) => (
+        <span>
+          {r.s.count} received
+          <span className={`small ${r.s.lost ? "tone-warn" : "muted"}`}>
+            {" · "}
+            {r.s.lossMethod === "seq" ? `${r.s.lost} lost (${r.s.lossPct.toFixed(1)} %)` : r.s.lossMethod === "estimate" ? `≈ ${r.s.lost} missed (estimated, no seq)` : "too few to tell"}
+            {r.s.duplicates ? ` · ${r.s.duplicates} repeated` : ""}
+          </span>
+        </span>
+      ),
+      sort: (r) => r.s.lossPct ?? -1,
+    },
+    { key: "rc", label: "Wi-Fi reconnects", render: (r) => (r.s.reconnects ?? dash), sort: (r) => r.s.reconnects ?? -1 },
+    {
+      key: "restarts",
+      label: "Restarts",
+      render: (r) =>
+        r.s.restarts.length ? (
+          <span className={r.s.restarts.some((x) => RESETS[x.reason]?.bad) ? "tone-bad" : ""} title={r.s.restarts.map((x) => `${fmtDateTime(x.at)}: ${resetText(x.reason) ?? "reason not sent"}`).join("\n")}>
+            {r.s.restarts.length} <span className="small muted">last: {resetText(r.s.restarts[r.s.restarts.length - 1].reason) ?? "reason not sent"}</span>
+          </span>
+        ) : (
+          <span className="muted">none{r.s.resetReason ? ` (started: ${resetText(r.s.resetReason)})` : ""}</span>
+        ),
+      sort: (r) => r.s.restarts.length,
+    },
+    { key: "up", label: "Uptime", render: (r) => (r.s.uptime !== null ? fmtSpan(r.s.uptime) : dash), sort: (r) => r.s.uptime ?? -1 },
+    { key: "heap", label: "Free memory", render: (r) => (r.s.heap ? <span>{kb(r.s.heap.last ?? r.s.heap.min)} <span className="muted small">lowest {kb(r.s.heap.min)}</span></span> : dash), sort: (r) => r.s.heap?.min ?? -1 },
+  ];
+  return (
+    <section className="card flush net-health">
+      <div className="card-head padded">
+        <h2>Network and node health · last 24 h</h2>
+        <span className="muted small">From rssi, seq, last_send_ms, wifi_reconnects, uptime_s, free_heap and reset_reason in each message. Hover a value for details.</span>
+      </div>
+      {error && <p className="error small">Couldn't load: {error}</p>}
+      <DataTable label="Network and node health" columns={columns} rows={rows} rowKey={(r) => r.device} keyboard={false} empty="Loading…" />
+    </section>
   );
 }
 

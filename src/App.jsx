@@ -97,13 +97,20 @@ export default function App() {
   const deviceAlerts = useMemo(() => allAlerts(state.devices, now), [state.devices, now]);
   const picture = useMemo(() => mealPicture(plan, state.devices, deviceAlerts, now), [plan, state.devices, deviceAlerts, now]);
   // Live backend sensors too (real time; see lib/liveAlerts.js)
-  const liveAlerts = useLiveAlerts();
-  const alerts = useMemo(() => sortAlerts([...liveAlerts, ...deviceAlerts, ...picture.alerts]), [liveAlerts, deviceAlerts, picture]);
+  // Stored in the backend: open ones, ones that ended in the last week, and what was done about them
+  const live = useLiveAlerts();
+  const alerts = useMemo(() => sortAlerts([...live.open, ...deviceAlerts, ...picture.alerts]), [live.open, deviceAlerts, picture]);
+  // "Marked as fixed": simulated alerts in this browser, live ones from the backend (shared)
+  const handledAll = useMemo(
+    () => ({ ...handled, ...Object.fromEntries([...live.open, ...live.ended].filter((a) => a.handled).map((a) => [a.id, a.handled])) }),
+    [handled, live.open, live.ended],
+  );
+  const allResolved = useMemo(() => [...live.ended, ...resolved], [live.ended, resolved]);
   const deviceList = Object.values(state.devices).filter((d) => view.kinds[deviceInfo(d.id).kind] ?? true);
   const visibleIds = new Set(deviceList.map((d) => d.id));
   const shownAlerts = alerts.filter((a) => !a.deviceId || visibleIds.has(a.deviceId));
-  const openAlerts = shownAlerts.filter((a) => !handled[a.id]);
-  const handledAlerts = shownAlerts.filter((a) => handled[a.id]);
+  const openAlerts = shownAlerts.filter((a) => !handledAll[a.id]);
+  const handledAlerts = shownAlerts.filter((a) => handledAll[a.id]);
   const bellAlerts = openAlerts.filter((a) => a.severity !== "info");
   const actNow = bellAlerts.filter((a) => a.severity === "critical");
 
@@ -125,10 +132,11 @@ export default function App() {
     const prev = prevAlerts.current;
     const cur = new Map(alerts.map((a) => [a.id, a]));
     if (prev) {
-      const ended = [...prev.values()].filter((a) => !cur.has(a.id) && a.severity !== "info");
-      if (ended.length) setResolved((r) => [...ended.map((a) => ({ ...a, endedAt: a.live ? Date.now() / 1000 : now })), ...r].slice(0, 50));
+      // Live alerts that end come back from the backend with their end time
+      const ended = [...prev.values()].filter((a) => !cur.has(a.id) && a.severity !== "info" && !a.live);
+      if (ended.length) setResolved((r) => [...ended.map((a) => ({ ...a, endedAt: now })), ...r].slice(0, 50));
       for (const a of alerts) {
-        if (!prev.has(a.id) && a.severity === "critical" && !handled[a.id]) {
+        if (!prev.has(a.id) && a.severity === "critical" && !handledAll[a.id]) {
           toast({ tone: "critical", icon: <OctagonAlert size={18} />, text: a.sentence, action: { label: "Open", run: () => navigate("alerts", null, { id: a.id }) }, ms: 8000 });
         }
       }
@@ -250,8 +258,9 @@ export default function App() {
     alerts: shownAlerts,
     openAlerts,
     handledAlerts,
-    handled,
-    resolved,
+    handled: handledAll,
+    resolved: allResolved,
+    refreshLive: live.refresh,
     stats: state.stats,
     view,
     setView,

@@ -48,7 +48,7 @@ temperature comes from the sensor of the unit it is in.
 | **Control chart** | Temperature control chart per location and sensor, from the **live backend** (current format: one sensor per device, from `/api/readings`; opens on **All time** since live data is sparse) or the **best case** simulated data: readings with the centre line (CL), control limits (UCL / LCL, calculated from the sensor's data) and specification limits (USL / LSL, the fixed safety limits). Flags readings outside the limits, 6 rising or falling readings in a row (trend) and 8 on one side of CL (shift), with an alert history and a table of all sensors |
 | **Devices** | Sensor box health: signal (bars + words, **?** explains dBm), power ("Plugged in" / "On battery"), memory card, firmware, missing messages |
 | **Sensor readings** | What the sensor units send, in two versions: **Current backend format** (device, temperature, humidity, live from the backend API, or simulated in the same shape when it isn't running) and **Best case** (the full JSON message the dashboard was designed for, each one viewable as JSON), plus a field-by-field comparison |
-| **Reports** | **Download report (PDF)** and **Export Excel** (summary, units, alerts, batches, flights, readings, door events, device health) |
+| **Reports** | **Batch report** (live backend; PDF or Excel): pick the stages (ingredient lots / production / meal batches), the period they were registered in and whether to include closed ones; a summary per stage (open, closed, in a unit, expired, not traceable, used up) and a table per stage with quantity, what is left, supplier or flight, made from / went into, where it is, use-by and flags. The Excel file adds a Links sheet (what went into what, with amounts) and a Scans sheet. **Trace report (PDF)** for one lot or batch, for a recall: the batch, the recall impact (production and meal batches, meals, flights), made from back to the suppliers, went into, and every unit it was in with the temperature there (also a **Trace report** button on Batch tracking → Trace and on Find). The simulated **Food safety report (PDF)** and **Export Excel** (summary, units, alerts, batches, flights, readings, door events, device health) are below |
 | **Settings** | Theme (light default, dark, match device), comfortable / compact rows, large text for tablets, what the dashboard shows, tour, wall screen |
 
 Design rules applied everywhere (DESIGN.md): one status = same icon + word + color (OK ✓ green, Check soon ⚠
@@ -86,20 +86,41 @@ offline answers until the FastAPI backend provides `/api/chat`.
 
 ## Live sensor alerts (`src/lib/liveAlerts.js`)
 
-The backend sensors raise real alerts (bell, Alerts page, Home banner, wall screen, pop-up), checked every 15 s:
+The backend raises and stores the alerts of the real sensors (`/api/alerts`, see the backend README), so
+everyone sees the same ones and they are kept after they end. The dashboard reads them every 15 s and shows
+them with the simulated ones (bell, Alerts page, Home banner, wall screen, pop-up):
 
-- **Too warm / too cold** (Act now): the latest reading is outside the live USL/LSL set on the Control chart page.
+- **Too warm / too cold** (Act now): a reading outside the shared safe range (USL/LSL, Control chart page).
   The sentence names the unit the sensor is fitted to (Batch tracking → Manage → Sensor) and the batches inside;
-  the alert shows the last hour of readings and links to the batches, the control chart and Batch tracking.
+  the alert shows the last hour of readings, the warmest or coldest reading, and links to the batches, the
+  control chart and Batch tracking.
 - **No data** (Check soon; Act now when batches are inside): a sensor fitted to a unit has been quiet for 5 of its
-  usual intervals, and at least 5 min. Sensors not fitted to a unit, or quiet for over a week, are ignored.
+  usual intervals, and at least 5 min.
+- **Sensor error** (Check soon; Act now when batches are inside): the node reports the sensor as faulty
+  (`status` such as `SENSOR_ERROR`, no values). Shows the status, how many fault reports and the last good
+  reading; ends at the next `NORMAL` reading. While it lasts, the unit card shows "Sensor error · last good …",
+  Batch tracking counts it under the temperature summary, and Sensor readings shows the status column in red.
 
-They end by themselves (moved to Resolved) when the readings are back inside the limits. They use the real clock
-and are marked **live**; the simulated alerts keep the simulation's clock.
+**Mark as fixed** on a live alert asks the person to sign in and saves what was done with their name, for
+everyone; it can be recorded after the alert ended ("Record what was done"). Undo: that person or an admin.
+Alerts that ended in the last 7 days are under **Resolved**, with who fixed them or "nothing recorded yet".
+Live alerts use the real clock and are marked **live**; the simulated alerts keep the simulation's clock, and
+"Mark as fixed" on them is kept in the browser only.
+
+## Network and node health (`src/lib/network.js`)
+
+Sensor readings → Current backend format shows, per live sensor over the last 24 h: an overall verdict (Good /
+Fair / Poor, with the reason), signal (latest, average and weakest `rssi`), send time (average and slowest 5 % of
+`last_send_ms`), messages received and lost (gaps in `seq` within one boot; repeats counted as duplicates;
+without `seq`, an estimate from the gaps in time for a steady sender), Wi-Fi reconnections, restarts (when
+`uptime_s` or `seq` goes back) with why (`reset_reason`), uptime and free memory (`free_heap`, latest and lowest).
+Poor: average signal under −80 dBm, over 5 % lost or the slowest sends over 3 s. Fair: under −70 dBm, over 1 %
+lost, over 1.5 s, or a restart after a power dip, crash or watchdog. Sensors that send none of these fields show
+"Not reported". The readings table shows the date with the time, and `rssi` and `last_send_ms` columns.
 
 ## Control chart limits (`src/lib/spc.js`)
 
-USL and LSL are fixed, not calculated: the food-safety limits in `src/config.js` (0–5 °C) for the simulated data, and for the live backend sensor a range set on the Control chart page (default 20–25 °C, since the test sensor is at room temperature; saved in the browser, also used to highlight readings on the Sensor readings page). UCL, CL and LCL are calculated from the
+USL and LSL are fixed, not calculated: the food-safety limits in `src/config.js` (0–5 °C) for the simulated data, and for the live backend sensors one safe range shared by everyone, stored in the backend and changed by an admin on the Control chart page (default 20–25 °C, since the test sensor is at room temperature; the backend raises the alerts against it, and it also highlights readings on the Sensor readings page and Batch tracking). UCL, CL and LCL are calculated from the
 last 12 h of each sensor's readings (one per chosen interval), or from all of them when the period is **All time**. Until the QA team provides its formula they use the
 standard individuals (I-MR) chart: CL = mean, UCL/LCL = CL ± 3 × MR̄ / 1.128, where MR̄ is the average difference
 between consecutive readings. To use another formula, change `controlLimits()` only.
@@ -219,6 +240,7 @@ src/
   components/BatchForm.jsx     register a batch of any stage with its inputs (scanner and Manage)
   components/ExpiryInput.jsx   use-by: days from now (+1 … +7 days) or pick a date
   lib/validate.js              form checks (same rules as the backend), with tests
+  lib/batchReport.js           batch report (PDF, Excel) and trace report (PDF) from the backend data, with tests
   pages/                 Home, Alerts, Find, Batches / Storage / Flights (old simulated pages, not in the nav;
                          Storage is also Devices), Control, Readings,
                          Tracking, Scan (phone page, rendered without the dashboard), Reports, Settings
