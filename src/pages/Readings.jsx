@@ -26,13 +26,13 @@ const COMPARE = [
   ["Device name / ID", "yes", "yes", "Knowing which trolley, truck or room"],
   ["Temperature", "part", "yes", "One value per unit today; the full message has one per sensor (trucks have two)"],
   ["Humidity", "part", "yes", "Same as temperature"],
-  ["Time the reading was taken", "no", "yes", "Today only the time the server received it. Readings sent late after a network drop get the wrong time"],
+  ["Time the reading was taken", "yes", "yes", "timestamp (Unix seconds): buffered readings are stored at the time they were taken; without it, the time they arrived"],
   ["Sequence number", "yes", "yes", "Finding lost and duplicate messages (seq, optional)"],
   ["Door open / closed", "no", "yes", "Door alerts and the door bands on charts"],
   ["Battery and power", "no", "yes", "Low-battery and power-dip alerts"],
   ["Signal strength", "yes", "yes", "Network quality per sensor (rssi, last_send_ms, wifi_reconnects; optional)"],
   ["GPS position", "no", "yes", "Where a truck is"],
-  ["SD card and buffered messages", "no", "yes", "Showing data that arrived late"],
+  ["SD card and buffered messages", "yes", "yes", "queued and queue_size: shows readings that arrived late and how many still wait on the node"],
   ["Sensor health (CRC, heater, errors)", "part", "yes", "Faulty-sensor alerts (status, e.g. SENSOR_ERROR)"],
   ["Boot and diagnostic messages", "part", "yes", "Restarts and why (uptime_s, reset_reason), free memory (free_heap); no firmware version yet"],
 ];
@@ -95,20 +95,27 @@ function CurrentView({ ctx }) {
   const live = backend.status === "live";
   const simulated = useMemo(() => asCurrentFormat(ctx.rawMessages), [ctx.rawMessages]);
   const all = live
-    ? backend.readings.map((r) => ({ ...r, received: Date.parse(r.received_at) / 1000, late: null }))
+    ? backend.readings.map((r) => {
+        // Shown at the time it was taken; buffered readings also say when they arrived
+        const taken = Date.parse(r.measured_at ?? r.received_at) / 1000;
+        const arrived = Date.parse(r.received_at) / 1000;
+        return { ...r, received: taken, late: null, arrived: arrived - taken > 60 || r.queued ? arrived : null, wrongClock: r.device_time && r.time_source === "server" ? Date.parse(r.device_time) / 1000 : null };
+      })
     : simulated;
   const devices = [...new Set(all.map((r) => r.device))].sort();
   const rows = p.unit ? all.filter((r) => r.device === p.unit) : all;
-  const lateCount = rows.filter((r) => r.late).length;
+  const lateCount = rows.filter((r) => r.late || r.arrived).length;
 
   const columns = [
     {
       key: "received",
-      label: "received_at",
+      label: live ? "measured_at" : "received_at",
       render: (r) => (
         <span>
           {fmtDateTimeSec(r.received)}
           {r.late && <span className="tone-warn small"> · measured {fmtDateTimeSec(r.late)}, sent late</span>}
+          {r.arrived && <span className="tone-warn small"> · arrived {fmtDateTimeSec(r.arrived)}{r.queued ? " from the buffer" : ""}</span>}
+          {r.wrongClock && <span className="tone-bad small"> · node clock wrong: it sent {new Date(r.wrongClock * 1000).toLocaleString("en-GB", { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit", second: "2-digit" })}, timed on arrival</span>}
         </span>
       ),
       sort: (r) => r.received,
@@ -119,6 +126,7 @@ function CurrentView({ ctx }) {
     { key: "rh", label: "humidity", align: "right", render: (r) => (Number.isFinite(r.humidity) ? fmtNum(r.humidity, 1, " %") : <span className="muted">no value</span>), sort: (r) => r.humidity ?? -Infinity },
     { key: "rssi", label: "rssi", align: "right", render: (r) => (Number.isFinite(r.rssi) ? <span className={r.rssi < -80 ? "tone-bad" : r.rssi < -70 ? "tone-warn" : ""} title={signalWord(r.rssi)}>{r.rssi} dBm</span> : <span className="muted">–</span>), sort: (r) => r.rssi ?? -Infinity },
     { key: "send", label: "last_send_ms", align: "right", render: (r) => (Number.isFinite(r.last_send_ms) ? `${r.last_send_ms} ms` : <span className="muted">–</span>), sort: (r) => r.last_send_ms ?? -Infinity },
+    { key: "queue", label: "queued", render: (r) => (r.queued ? <span className="tone-warn">yes{Number.isFinite(r.queue_size) ? ` · ${r.queue_size} waiting` : ""}</span> : r.queued === false ? <span className="muted">no{r.queue_size ? ` · ${r.queue_size} waiting` : ""}</span> : <span className="muted">–</span>), sort: (r) => (r.queued ? 1 : 0) },
     { key: "source", label: "source", render: (r) => r.source },
   ];
 
@@ -156,12 +164,10 @@ function CurrentView({ ctx }) {
           <span className="stat-label">Newest</span>
           <span className="stat-value">{rows[0] ? fmtDateTimeSec(rows[0].received) : "–"}</span>
         </div>
-        {!live && (
-          <div className={`stat ${lateCount ? "stat-warn" : ""}`}>
-            <span className="stat-label">Sent late (wrong time stored)</span>
-            <span className="stat-value">{lateCount}</span>
-          </div>
-        )}
+        <div className={`stat ${lateCount ? "stat-warn" : ""}`}>
+          <span className="stat-label">{live ? "Sent late from the buffer (shown at the time taken)" : "Sent late (wrong time stored)"}</span>
+          <span className="stat-value">{lateCount}</span>
+        </div>
       </div>
 
       {live && <NetworkHealth devices={backend.devices.map((d) => d.device)} only={p.unit} />}
@@ -275,6 +281,24 @@ function NetworkHealth({ devices, only }) {
         ),
       sort: (r) => r.s.restarts.length,
     },
+    {
+      key: "buf",
+      label: "Buffer",
+      render: (r) =>
+        r.s.buffer.late || r.s.buffer.queueNow ? (
+          <span className={r.s.buffer.queueNow ? "tone-warn" : ""}>
+            {r.s.buffer.late} sent late
+            <span className="muted small">
+              {r.s.buffer.maxDelay !== null ? ` · up to ${fmtSpan(r.s.buffer.maxDelay)} behind` : ""}
+              {r.s.buffer.queueNow !== null ? ` · ${r.s.buffer.queueNow} waiting now` : ""}
+              {r.s.buffer.queueMax ? ` (most ${r.s.buffer.queueMax})` : ""}
+            </span>
+          </span>
+        ) : (
+          <span className="muted">{r.s.buffer.queueNow === 0 ? "empty" : "–"}</span>
+        ),
+      sort: (r) => r.s.buffer.late,
+    },
     { key: "up", label: "Uptime", render: (r) => (r.s.uptime !== null ? fmtSpan(r.s.uptime) : dash), sort: (r) => r.s.uptime ?? -1 },
     { key: "heap", label: "Free memory", render: (r) => (r.s.heap ? <span>{kb(r.s.heap.last ?? r.s.heap.min)} <span className="muted small">lowest {kb(r.s.heap.min)}</span></span> : dash), sort: (r) => r.s.heap?.min ?? -1 },
   ];
@@ -282,7 +306,7 @@ function NetworkHealth({ devices, only }) {
     <section className="card flush net-health">
       <div className="card-head padded">
         <h2>Network and node health · last 24 h</h2>
-        <span className="muted small">From rssi, seq, last_send_ms, wifi_reconnects, uptime_s, free_heap and reset_reason in each message. Hover a value for details.</span>
+        <span className="muted small">From rssi, seq, last_send_ms, wifi_reconnects, uptime_s, free_heap, reset_reason, timestamp, queued and queue_size in each message. Hover a value for details.</span>
       </div>
       {error && <p className="error small">Couldn't load: {error}</p>}
       <DataTable label="Network and node health" columns={columns} rows={rows} rowKey={(r) => r.device} keyboard={false} empty="Loading…" />

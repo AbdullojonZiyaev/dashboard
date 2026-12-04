@@ -220,8 +220,8 @@ export function UnitCard({ u, spec, now, compact }) {
             {statusLabel(u.sensor.status)} <span className="muted small">{lastOk}</span>
           </span>
         ) : u.sensor ? (
-          <span className={`unit-temp ${bad ? "tone-bad" : ""}`} title={`Sensor ${u.device}, ${fmtDateTime(tsOf(u.sensor.last_seen))}`}>
-            {fmtNum(t, 1, " °C")} <span className="muted small">{fmtAgo(tsOf(u.sensor.last_seen), now)}</span>
+          <span className={`unit-temp ${bad ? "tone-bad" : ""}`} title={`Sensor ${u.device}, measured ${fmtDateTime(tsOf(u.sensor.measured_at ?? u.sensor.last_seen))}`}>
+            {fmtNum(t, 1, " °C")} <span className="muted small">{fmtAgo(tsOf(u.sensor.measured_at ?? u.sensor.last_seen), now)}</span>
           </span>
         ) : (
           <span className="muted small">{u.device ? `sensor ${u.device}: no data` : "no sensor"}</span>

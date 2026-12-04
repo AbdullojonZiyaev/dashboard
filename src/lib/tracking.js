@@ -252,6 +252,8 @@ export function contents({ units, batches, devices = [] }) {
 }
 
 export const tsOf = (iso) => (iso ? Date.parse(iso) / 1000 : null);
+// When a reading was taken: the node's time for buffered readings (measured_at), else when it arrived
+export const readingTs = (r) => tsOf(r.measured_at ?? r.received_at);
 
 // ---- one batch's whole history ----
 
@@ -269,10 +271,10 @@ export function batchStays(moves) {
   }));
 }
 
-// Temperature while the batch was in a unit: readings [{received_at, temperature}] between from and to
+// Temperature while the batch was in a unit: readings [{measured_at, temperature}] between from and to
 export function stayTemps(readings, from, to, spec) {
   const vals = readings.filter((r) => {
-    const t = tsOf(r.received_at);
+    const t = readingTs(r);
     return t >= from && (to === null || t <= to) && Number.isFinite(r.temperature);
   });
   if (!vals.length) return { n: 0 };

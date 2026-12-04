@@ -14,7 +14,7 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { BACKEND_SENSOR } from "./backend.js";
-import { api, contents, tsOf } from "./tracking.js";
+import { api, contents, readingTs, tsOf } from "./tracking.js";
 import { fmtDateTime, fmtSpan, plural } from "./format.js";
 
 export const LIVE = {
@@ -35,7 +35,7 @@ export function liveAlerts({ rows = [], devices = [], readings = [], units = [],
   const byDevice = new Map();
   for (const r of readings) {
     if (!byDevice.has(r.device)) byDevice.set(r.device, []);
-    if (Number.isFinite(r.temperature)) byDevice.get(r.device).push({ ts: tsOf(r.received_at), [`t:${BACKEND_SENSOR}`]: r.temperature });
+    if (Number.isFinite(r.temperature)) byDevice.get(r.device).push({ ts: readingTs(r), [`t:${BACKEND_SENSOR}`]: r.temperature });
   }
   const deviceByName = new Map(devices.map((d) => [d.device, d]));
   for (const h of byDevice.values()) h.sort((a, b) => a.ts - b.ts);

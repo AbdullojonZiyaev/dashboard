@@ -52,4 +52,18 @@ describe("network stats", () => {
     expect(quality(null).label).toBe("Not reported");
     expect(networkStats([])).toBeNull();
   });
+  it("buffered readings: ordered by when they were taken, counted as late, with the queue left", () => {
+    const sent = (i, over = {}) => ({ ...msg(i), measured_at: at(i), ...over });
+    // live reading at minute 10 arrives first, then the backlog (minutes 6–9) at minute 10
+    const rows = [sent(0), sent(5), sent(10, { queue_size: 4 }), ...[6, 7, 8, 9].map((m, k) => sent(m, { id: 100 + k, received_at: at(10), queued: true, queue_size: 3 - k }))];
+    const s = networkStats(rows);
+    expect(s.lost).toBe(4); // seq 1–4 never arrived; 6–9 came from the buffer
+    expect(s.buffer).toEqual({ late: 4, maxDelay: 240, queueNow: 0, queueMax: 4 });
+  });
+  it("a reading timed on arrival because the node clock was wrong is flagged", () => {
+    const rows = Array.from({ length: 5 }, (_, i) => ({ ...msg(i), measured_at: at(i), device_time: "2024-12-04T10:20:00Z", time_source: "server" }));
+    const s = networkStats(rows);
+    expect(s.wrongClock).toBe(5);
+    expect(s.quality.reasons.join()).toContain("node clock wrong");
+  });
 });

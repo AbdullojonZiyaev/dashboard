@@ -118,6 +118,12 @@ Poor: average signal under −80 dBm, over 5 % lost or the slowest sends over 3 
 lost, over 1.5 s, or a restart after a power dip, crash or watchdog. Sensors that send none of these fields show
 "Not reported". The readings table shows the date with the time, and `rssi` and `last_send_ms` columns.
 
+Buffered readings (`timestamp`, `queued`, `queue_size`): every chart, trace report, unit card and alert uses the
+time a reading was taken (`measured_at`). The readings table shows that time, adds "arrived … from the buffer"
+when it came over a minute later, a `queued` column, and "node clock wrong" when the node's timestamp could not be
+trusted (the reading is then timed on arrival). The network table adds a Buffer column: how many readings came
+late, how far behind, and how many still wait on the node.
+
 ## Control chart limits (`src/lib/spc.js`)
 
 USL and LSL are fixed, not calculated: the food-safety limits in `src/config.js` (0–5 °C) for the simulated data, and for the live backend sensors one safe range shared by everyone, stored in the backend and changed by an admin on the Control chart page (default 20–25 °C, since the test sensor is at room temperature; the backend raises the alerts against it, and it also highlights readings on the Sensor readings page and Batch tracking). UCL, CL and LCL are calculated from the

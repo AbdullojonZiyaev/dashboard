@@ -4,9 +4,11 @@
 //   seq             message number since boot          wifi_reconnects  Wi-Fi reconnections since boot
 //   uptime_s        seconds since boot                 free_heap        free memory in bytes
 //   reset_reason    why the node last started (POWER_ON, BROWNOUT, PANIC, WATCHDOG, ...)
+//   queued / queue_size  sent from the node's buffer / readings still waiting there
+// Readings are ordered by when they were taken (measured_at), so buffered ones fall in place.
 
 import { signalInfo } from "./describe.js";
-import { tsOf } from "./tracking.js";
+import { readingTs, tsOf } from "./tracking.js";
 
 const num = (v) => (Number.isFinite(v) ? v : null);
 const avg = (xs) => (xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : null);
@@ -30,10 +32,11 @@ export const RESETS = {
 export const resetText = (r) => (r ? (RESETS[r]?.text ?? r.replace(/_/g, " ").toLowerCase()) : null);
 
 const ESTIMATE_MIN = { readings: 10, intervalS: 5 };
+const LATE_S = 60; // arrived this much after it was taken: sent late
 
 // rows: readings of one device, any order. Returns null when there are none.
 export function networkStats(rows) {
-  const rs = rows.map((r) => ({ ...r, ts: tsOf(r.received_at) })).filter((r) => Number.isFinite(r.ts)).sort((a, b) => a.ts - b.ts || (a.id ?? 0) - (b.id ?? 0));
+  const rs = rows.map((r) => ({ ...r, ts: readingTs(r) })).filter((r) => Number.isFinite(r.ts)).sort((a, b) => a.ts - b.ts || (a.id ?? 0) - (b.id ?? 0));
   if (!rs.length) return null;
   const last = rs[rs.length - 1];
 
@@ -85,6 +88,14 @@ export function networkStats(rows) {
   const rssi = rs.map((r) => num(r.rssi)).filter((v) => v !== null);
   const send = rs.map((r) => num(r.last_send_ms)).filter((v) => v !== null);
   const heap = rs.map((r) => num(r.free_heap)).filter((v) => v !== null);
+  // Buffer: readings that arrived later than they were taken, and how far behind
+  const late = rs.filter((r) => r.queued === true || (r.received_at && tsOf(r.received_at) - r.ts > LATE_S));
+  const delays = late.map((r) => tsOf(r.received_at) - r.ts).filter((d) => Number.isFinite(d) && d >= 0);
+  const queues = rs.map((r) => num(r.queue_size)).filter((v) => v !== null);
+  // The queue left now: from the reading that arrived last (ties: the one stored last)
+  const arrivedAfter = (r, a) => tsOf(r.received_at) > tsOf(a.received_at) || (tsOf(r.received_at) === tsOf(a.received_at) && (r.id ?? 0) > (a.id ?? 0));
+  const newestArrival = rs.reduce((a, r) => (arrivedAfter(r, a) ? r : a), rs[0]);
+  const wrongClock = rs.filter((r) => r.device_time && r.time_source === "server").length;
   const s = {
     count: rs.length,
     from: rs[0].ts,
@@ -100,6 +111,13 @@ export function networkStats(rows) {
     resetReason: last.reset_reason ?? null,
     uptime: num(last.uptime_s),
     heap: heap.length ? { last: num(last.free_heap), min: Math.min(...heap) } : null,
+    buffer: {
+      late: late.length,
+      maxDelay: delays.length ? Math.max(...delays) : null,
+      queueNow: num(newestArrival.queue_size),
+      queueMax: queues.length ? Math.max(...queues) : null,
+    },
+    wrongClock,
   };
   s.quality = quality(s);
   return s;
@@ -107,9 +125,12 @@ export function networkStats(rows) {
 
 // Overall verdict: good / fair / poor, with the reasons for anything less than good
 export function quality(s) {
-  if (!s || (!s.rssi && !s.send && s.lossMethod !== "seq")) return { level: "unknown", label: "Not reported", reasons: [] };
+  if (!s) return { level: "unknown", label: "Not reported", reasons: [] };
   const poor = [];
   const fair = [];
+  if (s.wrongClock) fair.push(`node clock wrong (${s.wrongClock} ${s.wrongClock === 1 ? "reading" : "readings"} timed on arrival)`);
+  if (s.buffer?.queueNow > 0) fair.push(`${s.buffer.queueNow} readings still waiting on the node`);
+  if (!s.rssi && !s.send && s.lossMethod !== "seq" && !fair.length) return { level: "unknown", label: "Not reported", reasons: [] };
   if (s.rssi) {
     if (s.rssi.avg < -80) poor.push(`weak signal (${Math.round(s.rssi.avg)} dBm on average)`);
     else if (s.rssi.avg < -70) fair.push(`signal could be better (${Math.round(s.rssi.avg)} dBm)`);

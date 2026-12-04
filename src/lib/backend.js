@@ -67,13 +67,14 @@ export function useBackendHistory(enabled, windowS) {
         const rows = await getJson(`/api/readings?limit=${HISTORY_LIMIT}${since}`, ctl.signal);
         const byDevice = new Map();
         for (const r of rows) {
-          const ts = Date.parse(r.received_at) / 1000;
+          const ts = Date.parse(r.measured_at ?? r.received_at) / 1000;
           if (!Number.isFinite(ts) || !Number.isFinite(r.temperature)) continue;
           if (!byDevice.has(r.device)) byDevice.set(r.device, []);
           byDevice.get(r.device).push({ ts, [`t:${BACKEND_SENSOR}`]: r.temperature, [`rh:${BACKEND_SENSOR}`]: r.humidity });
         }
         const devices = [...byDevice.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([id, history]) => ({ id, history: history.sort((a, b) => a.ts - b.ts) }));
-        const oldest = rows.length ? Date.parse(rows[rows.length - 1].received_at) / 1000 : null;
+        const last = rows[rows.length - 1];
+        const oldest = last ? Date.parse(last.measured_at ?? last.received_at) / 1000 : null;
         if (!stop) setState({ status: "live", devices, truncated: rows.length >= HISTORY_LIMIT, oldest, error: null });
       } catch (e) {
         if (!stop) setState((s) => ({ ...s, status: "offline", error: e.name === "AbortError" ? "no answer within 8 s" : e.message }));
