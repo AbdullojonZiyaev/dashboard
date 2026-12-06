@@ -23,13 +23,15 @@ import {
   useTracking,
 } from "../lib/tracking.js";
 import { batchLabel, printLabels } from "../lib/labels.js";
+import DispatchForm from "../components/Dispatch.jsx";
 import { fmtTime } from "../lib/format.js";
 
-// Phone page for data loggers (#/scan). Two modes:
+// Phone page for data loggers (#/scan). Three modes:
 //   Move       scan a batch label and a unit label (either order), check, confirm. Scanning a batch
 //              that is already in a unit moves it (reassignment).
 //   New batch  register an ingredient lot, or a production / meal batch by scanning the labels of
 //              what went into it; then print its label and put it in a unit.
+//   Dispatch   scan a meal batch as it leaves for the aircraft: it goes on its flight and is closed.
 // QR labels are links to this page, so the phone's own camera app opens it with the code filled in.
 export default function Scan({ route }) {
   const auth = useSession();
@@ -72,7 +74,8 @@ function Scanner({ auth, route }) {
   const [busy, setBusy] = useState(false);
   const [typed, setTyped] = useState("");
   const [done, setDone] = useState([]);
-  const [mode, setMode] = useState("move"); // "move" | "new"
+  const [mode, setMode] = useState("move"); // "move" | "new" | "dispatch"
+  const [ship, setShip] = useState(null); // dispatch mode: the meal batch scanned
   const [newStage, setNewStage] = useState("production");
   const [newInputs, setNewInputs] = useState([]);
   const [created, setCreated] = useState(null); // the batch just registered
@@ -134,6 +137,13 @@ function Scanner({ auth, route }) {
 
   const take = (text) => {
     if (mode === "new") return takeInput(text);
+    if (mode === "dispatch") {
+      const r = classify(parseScan(text), data.allBatches, data.units);
+      if (r.error) return setFlash({ tone: "critical", text: r.error });
+      if (r.type !== "batch") return setFlash({ tone: "critical", text: `${r.item.code} is a unit. Scan the label of the meal batch.` });
+      setFlash(null);
+      return setShip(r.item);
+    }
     const r = classify(parseScan(text), data.batches, data.units);
     if (r.error) return setFlash({ tone: "critical", text: r.error });
     setFlash(null);
@@ -174,6 +184,23 @@ function Scanner({ auth, route }) {
     }
   };
 
+  const shipNow = ship ? (data.allBatches.find((b) => b.code === ship.code) ?? ship) : null;
+  const dispatch = async (flight) => {
+    setBusy(true);
+    try {
+      const b = await auth.call(`/api/batches/${encodeURIComponent(ship.code)}/dispatch`, { method: "POST", body: flight ? { flight } : {} });
+      const text = `Dispatched ${b.code} · ${b.name} on ${b.flight}`;
+      setFlash({ tone: "ok", text });
+      log(text, tsOf(b.dispatched_at));
+      setShip(null);
+      data.refresh();
+    } catch (e) {
+      setFlash({ tone: "critical", text: e.message });
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const same = current && unit && current.container === unit.code;
   const moving = current?.container && unit && !same;
 
@@ -191,20 +218,22 @@ function Scanner({ auth, route }) {
         options={[
           ["move", "Move a batch"],
           ["new", "New batch"],
+          ["dispatch", "Dispatch"],
         ]}
         value={mode}
         onChange={(m) => {
           setMode(m);
           setFlash(null);
           setCreated(null);
+          setShip(null);
         }}
       />
 
-      {(mode === "move" || INPUT_STAGE[newStage]) && (
+      {(mode !== "new" || INPUT_STAGE[newStage]) && (
         <QrScanner onScan={take} paused={busy} />
       )}
 
-      {(mode === "move" || INPUT_STAGE[newStage]) && (
+      {(mode !== "new" || INPUT_STAGE[newStage]) && (
         <form
           className="scan-type"
           onSubmit={(e) => {
@@ -219,7 +248,9 @@ function Scanner({ auth, route }) {
             placeholder={
               mode === "new"
                 ? "Or type the code of an input, e.g. L-12"
-                : "Or type a code, e.g. M-1042"
+                : mode === "dispatch"
+                  ? "Or type the meal batch code, e.g. M-12"
+                  : "Or type a code, e.g. M-1042"
             }
             aria-label={
               mode === "new"
@@ -242,6 +273,21 @@ function Scanner({ auth, route }) {
           <span>{flash.text}</span>
         </p>
       )}
+
+      {mode === "dispatch" &&
+        (shipNow ? (
+          <section className="card" aria-label="Dispatch">
+            <DispatchForm key={shipNow.code} b={shipNow} send={dispatch} busy={busy} />
+            <button className="btn btn-quiet btn-sm" onClick={() => setShip(null)}>
+              <X size={16} /> Scan another batch
+            </button>
+          </section>
+        ) : (
+          <p className="muted">
+            Scan the label of each meal batch as its trolley leaves for the aircraft. It goes on its flight and is
+            closed: it can still be traced, but not scanned again.
+          </p>
+        ))}
 
       {mode === "new" && created && (
         <section className="card scan-created" aria-label="Registered">

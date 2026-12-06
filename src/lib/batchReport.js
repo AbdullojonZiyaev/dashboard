@@ -44,7 +44,8 @@ export function batchFlags(b, now) {
   if (missingInputs(b)) out.push("not traceable");
   if (b.stage !== "meal" && leftOf(b) === 0) out.push("used up");
   if (b.problems?.length) out.push(b.problems.some((p) => p.kind === "halal") ? "not halal" : "breaks its special meal");
-  if (!b.active) out.push("closed");
+  if (b.dispatched_at) out.push(`dispatched on ${b.flight}`);
+  else if (!b.active) out.push("closed");
   return out;
 }
 
@@ -64,7 +65,7 @@ export function reportRow(b, unitName, now, byCode = new Map()) {
     halal: HALAL_TEXT[b.halal_status] ?? "–",
     madeFrom: (b.inputs ?? []).map((i) => (i.amount ? `${i.code} (${round(i.amount)} ${byCode.get(i.code)?.quantity_unit ?? ""})`.replace(" )", ")") : i.code)).join(", ") || (missingInputs(b) ? "NOTHING LINKED" : "–"),
     wentInto: (b.used_in ?? []).join(", ") || "–",
-    now: !b.active ? "closed" : b.container ? unitName(b.container) : "not in a unit",
+    now: b.dispatched_at ? `on flight ${b.flight}` : !b.active ? "closed" : b.container ? unitName(b.container) : "not in a unit",
     registered: fmtDateTime(tsOf(b.created_at)),
     useBy: b.expires_at ? fmtDateTime(tsOf(b.expires_at)) : "–",
     closed: b.closed_at ? `${fmtDateTime(tsOf(b.closed_at))}${b.closed_by ? ` by ${b.closed_by}` : ""}` : "",
@@ -174,7 +175,7 @@ async function newPdf(orientation, title, subtitle) {
 
 // Flags column in red when there is a problem
 const redFlags = (col) => (data) => {
-  if (data.section === "body" && data.column.index === col && data.cell.raw && data.cell.raw !== "–" && data.cell.raw !== "closed") data.cell.styles.textColor = RED;
+  if (data.section === "body" && data.column.index === col && data.cell.raw && data.cell.raw !== "–" && data.cell.raw !== "closed" && !String(data.cell.raw).startsWith("dispatched")) data.cell.styles.textColor = RED;
 };
 
 // ---- batch report ----
@@ -289,7 +290,7 @@ export async function downloadBatchesExcel({ batches, units, stages, period, inc
           mealCode: b.meal_code ?? "",
           registered: date(b.created_at),
           useBy: date(b.expires_at),
-          status: b.active ? "open" : "closed",
+          status: b.active ? "open" : b.dispatched_at ? "dispatched" : "closed",
           closedAt: date(b.closed_at),
           closedBy: b.closed_by ?? "",
         };
@@ -453,7 +454,7 @@ export async function downloadTraceReport({ batch, batches, spec, now = Date.now
           n.batch ? stageOf(n.batch.stage).label : "–",
           n.batch ? fmtQty(n.batch) || "–" : "–",
           n.batch?.flight ?? "–",
-          !n.batch ? "–" : !n.batch.active ? "closed" : n.batch.container ? unitName(n.batch.container) : "not in a unit",
+          !n.batch ? "–" : n.batch.dispatched_at ? `on flight ${n.batch.flight}` : !n.batch.active ? "closed" : n.batch.container ? unitName(n.batch.container) : "not in a unit",
         ]),
       );
   }

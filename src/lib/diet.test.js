@@ -50,3 +50,19 @@ describe("labels and reports", () => {
     expect(batchFlags({ stage: "ingredient", active: true, problems: [{ kind: "halal" }] }, 0)).toContain("not halal");
   });
 });
+
+import { dispatchBlock } from "../components/Dispatch.jsx";
+describe("dispatch to a flight", () => {
+  const meal = { code: "M-1", stage: "meal", active: true, flight: "EK202", problems: [] };
+  it("allows an open, fine meal batch", () => expect(dispatchBlock(meal)).toBeNull());
+  it("refuses other stages, dispatched, closed, expired and problem batches", () => {
+    expect(dispatchBlock({ ...meal, stage: "production" })).toMatch(/not a meal batch/);
+    expect(dispatchBlock({ ...meal, active: false, dispatched_at: "2026-12-06T10:00:00Z" })).toMatch(/dispatched on EK202 already/);
+    expect(dispatchBlock({ ...meal, active: false })).toMatch(/closed/);
+    expect(dispatchBlock({ ...meal, expires_at: "2020-01-01T00:00:00Z" })).toMatch(/use-by/);
+    expect(dispatchBlock({ ...meal, problems: [{ kind: "diet", text: "x" }] })).toMatch(/problem/);
+  });
+  it("flags a dispatched batch in reports", () => {
+    expect(batchFlags({ ...meal, active: false, dispatched_at: "2026-12-06T10:00:00Z", inputs: [{ code: "P-1" }] }, 0)).toEqual(["dispatched on EK202"]);
+  });
+});

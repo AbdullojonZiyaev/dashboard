@@ -35,6 +35,7 @@ import SignIn from "../components/SignIn.jsx";
 import { Segmented, Skeleton } from "../components/UI.jsx";
 import { DietCell, DietNotices, HalalPicker, MealCodePicker, TagPicker, dietFacts } from "../components/Diet.jsx";
 import { blocked } from "../lib/diet.js";
+import DispatchForm, { dispatchBlock, dispatchedText } from "../components/Dispatch.jsx";
 
 const VIEWS = [
   ["units", "Storage"],
@@ -300,7 +301,7 @@ function BatchList({ data, route }) {
     },
     { key: "used", label: "Used in", render: (b) => (b.used_in?.length ? b.used_in.join(", ") : b.flight ? <span className="muted">flight {b.flight}</span> : "–") },
     { key: "diet", label: "Allergens", render: (b) => <DietCell b={b} />, sort: (b) => (b.problems?.length ? 0 : 1) },
-    { key: "where", label: "Now in", render: (b) => (!b.active ? <span className="muted">closed</span> : (unitName(b.container) ?? <span className="muted">no unit</span>)), sort: (b) => unitName(b.container) ?? "" },
+    { key: "where", label: "Now in", render: (b) => (b.dispatched_at ? <span className="muted">on flight {b.flight}</span> : !b.active ? <span className="muted">closed</span> : (unitName(b.container) ?? <span className="muted">no unit</span>)), sort: (b) => unitName(b.container) ?? "" },
     { key: "exp", label: "Use by", render: (b) => <Expiry b={b} now={now} />, sort: (b) => b.expires_at ?? "9" },
     { key: "made", label: "Registered", render: (b) => fmtDateTime(tsOf(b.created_at)), sort: (b) => b.created_at },
   ];
@@ -369,18 +370,20 @@ function Flights({ data }) {
   const now = Date.now() / 1000;
   const unitOf = (c) => data.units.find((u) => u.code === c);
   const byCode = useMemo(() => new Map(data.allBatches.map((b) => [b.code, b])), [data.allBatches]);
-  const groups = byFlight(data.batches);
+  // Open meal batches, and those dispatched in the last 2 days (so a flight shows what went on it)
+  const groups = byFlight([...data.batches, ...data.allBatches.filter((b) => !b.active && b.dispatched_at && now - tsOf(b.dispatched_at) < 2 * 86400)]);
 
   if (!groups.length) return <p className="notice">No meal batches yet. Meal batches are registered on the scanner page (or under Manage) with the flight they are for.</p>;
 
   return (
     <div className="flight-grid">
       {groups.map((g) => {
-        const loaded = g.batches.filter((b) => LOADED.has(unitOf(b.container)?.kind));
-        const expired = g.batches.filter((b) => tsOf(b.expires_at) && tsOf(b.expires_at) < now);
+        const gone = g.batches.filter((b) => b.dispatched_at);
+        const loaded = g.batches.filter((b) => b.dispatched_at || LOADED.has(unitOf(b.container)?.kind));
+        const expired = g.batches.filter((b) => !b.dispatched_at && tsOf(b.expires_at) && tsOf(b.expires_at) < now);
         const unlinked = g.batches.filter(missingInputs);
         const lots = new Set(g.batches.flatMap((b) => treeBatches(traceBack(b.code, byCode)).filter((n) => n.batch?.stage === "ingredient").map((n) => n.code)));
-        const status = expired.length ? ["bad", "Expired meals"] : loaded.length < g.batches.length ? ["warn", `${g.batches.length - loaded.length} not loaded`] : unlinked.length ? ["warn", "Not fully traceable"] : ["ok", "Loaded"];
+        const status = gone.length === g.batches.length ? ["ok", "Dispatched"] : expired.length ? ["bad", "Expired meals"] : loaded.length < g.batches.length ? ["warn", `${g.batches.length - loaded.length} not loaded`] : unlinked.length ? ["warn", "Not fully traceable"] : ["ok", "Loaded"];
         return (
           <section key={g.flight ?? "-"} className="card flight-card" aria-label={g.flight ? `Flight ${g.flight}` : "No flight"}>
             <div className="card-head">
@@ -392,6 +395,7 @@ function Flights({ data }) {
             <p className="unit-sum">
               {plural(g.batches.length, "meal batch", "meal batches")}
               {g.meals ? ` · ${g.meals} meals` : ""} · {loaded.length} of {g.batches.length} on a trolley or truck
+              {gone.length ? ` · ${gone.length} dispatched` : ""}
             </p>
             <p className="muted small">Made with {plural(lots.size, "ingredient lot")}.</p>
             <ul className="unit-batches">
@@ -405,7 +409,13 @@ function Flights({ data }) {
                     {fmtQty(b) ? <span className="muted"> · {fmtQty(b)}</span> : null} <NotLinked b={b} />
                   </span>
                   <span className="muted small">
-                    {b.container ? `in ${unitOf(b.container)?.name ?? b.container}` : "not in a unit"} · use by <Expiry b={b} now={now} />
+                    {b.dispatched_at ? (
+                      dispatchedText(b)
+                    ) : (
+                      <>
+                        {b.container ? `in ${unitOf(b.container)?.name ?? b.container}` : "not in a unit"} · use by <Expiry b={b} now={now} />
+                      </>
+                    )}
                   </span>
                 </li>
               ))}
@@ -677,7 +687,7 @@ export function BatchJourney({ batch, batches, units }) {
           </div>
           <div>
             <dt>Now</dt>
-            <dd>{!batch.active ? "Closed" : current ? (current.unit ? `In ${name(current.unit)}` : "Not in any unit") : "Never scanned into a unit"}</dd>
+            <dd>{batch.dispatched_at ? dispatchedText(batch) : !batch.active ? "Closed" : current ? (current.unit ? `In ${name(current.unit)}` : "Not in any unit") : "Never scanned into a unit"}</dd>
           </div>
           <div>
             <dt>Quantity</dt>
@@ -943,11 +953,13 @@ function ManageBatches({ data, run, print, patch, auth }) {
   const [linking, setLinking] = useState(null); // code of the batch getting more inputs
   const [linkInputs, setLinkInputs] = useState([]);
   const [editing, setEditing] = useState(null); // code of the batch whose allergens / meal code are being changed
+  const [shipping, setShipping] = useState(null); // code of the meal batch being dispatched
   const all = data.allBatches;
   const open = all.filter((b) => b.active);
   const rows = open.filter((b) => b.stage === stage);
   const linkBatch = linking && all.find((b) => b.code === linking);
   const editBatch = editing && all.find((b) => b.code === editing);
+  const shipBatch = shipping && all.find((b) => b.code === shipping);
   const st = stageOf(stage);
 
   const columns = [
@@ -995,6 +1007,20 @@ function ManageBatches({ data, run, print, patch, auth }) {
               <Link2 size={14} /> Link
             </button>
           )}
+          {b.stage === "meal" && (
+            <button
+              className="btn btn-quiet btn-sm"
+              title={dispatchBlock(b) ?? "Put it on its flight and close it"}
+              onClick={() => {
+                setShipping(b.code);
+                setEditing(null);
+                setLinking(null);
+                window.scrollTo({ top: 0, behavior: "smooth" });
+              }}
+            >
+              <Plane size={14} /> Dispatch
+            </button>
+          )}
           <button className="btn btn-quiet btn-sm" onClick={() => patch(`/api/batches/${enc(b.code)}`, { active: false }, `${b.code} closed. It is in the Closed tab now.`)}>
             <Archive size={14} /> Close
           </button>
@@ -1026,6 +1052,28 @@ function ManageBatches({ data, run, print, patch, auth }) {
           <p className="muted small">Data loggers usually do this on the scanner page, scanning the labels of what went in. Use this for corrections or to register without a phone.</p>
         )}
       </section>
+
+      {shipBatch && (
+        <section className="card">
+          <div className="card-head">
+            <h2>Dispatch to the flight</h2>
+            <button className="btn btn-quiet btn-sm" onClick={() => setShipping(null)}>
+              Cancel
+            </button>
+          </div>
+          <DispatchForm
+            key={shipBatch.code}
+            b={shipBatch}
+            send={async (flight) => {
+              const ok = await run(
+                () => auth.call(`/api/batches/${enc(shipBatch.code)}/dispatch`, { method: "POST", body: flight ? { flight } : {} }),
+                (r) => `${r.code} dispatched on ${r.flight}. It is in the Closed tab now (Reopen undoes it).`,
+              );
+              if (ok) setShipping(null);
+            }}
+          />
+        </section>
+      )}
 
       {editBatch && <DietEditor key={editBatch.code} b={editBatch} patch={patch} close={() => setEditing(null)} />}
 
@@ -1241,7 +1289,7 @@ function ManageClosed({ auth, data, tick, run, patch }) {
     kind === "ingredient"
       ? { key: "sup", label: "Supplier", render: (b) => b.supplier ?? "–" }
       : kind === "meal"
-        ? { key: "flight", label: "Flight", render: (b) => b.flight ?? "–" }
+        ? { key: "flight", label: "Flight", render: (b) => (b.dispatched_at ? <span>{b.flight} <span className="pill pill-ok">dispatched</span></span> : (b.flight ?? "–")) }
         : { key: "into", label: "Went into", render: (b) => (b.used_in ?? []).join(", ") || "–" },
     when,
     by,

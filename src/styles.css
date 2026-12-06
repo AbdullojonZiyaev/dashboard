@@ -3448,3 +3448,15 @@ input[aria-invalid="true"] {
   align-items: center;
   gap: 3px;
 }
+
+/* Dispatch a meal batch to its flight (components/Dispatch.jsx) */
+.dispatch,
+.dispatch-form {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 10px;
+}
+.dispatch-form .field {
+  width: min(100%, 280px);
+}
