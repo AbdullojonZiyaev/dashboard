@@ -112,8 +112,11 @@ Live alerts use the real clock and are marked **live**; the simulated alerts kee
 Sensor readings → Current backend format shows, per live sensor over the last 24 h: an overall verdict (Good /
 Fair / Poor, with the reason), signal (latest, average and weakest `rssi`), send time (average and slowest 5 % of
 `last_send_ms`), messages received and lost (gaps in `seq` within one boot; repeats counted as duplicates;
-without `seq`, an estimate from the gaps in time for a steady sender), Wi-Fi reconnections, restarts (when
-`uptime_s` or `seq` goes back) with why (`reset_reason`), uptime and free memory (`free_heap`, latest and lowest).
+without `seq`, an estimate from the gaps in time for a steady sender), Wi-Fi (reconnections, failed sends from
+`send_failures`, and the access point from `bssid` and `channel`), restarts (when `uptime_s` or `seq` goes back)
+with why (`reset_reason`), the node (`firmware_version`, `boot_count`, `chip_model`, `chip_revision`, `mac`; the
+node sends these only after a boot or reconnect, so older ones come from `/api/devices`), uptime and free memory
+(`free_heap` latest, lowest of `free_heap` and `min_free_heap`).
 Poor: average signal under −80 dBm, over 5 % lost or the slowest sends over 3 s. Fair: under −70 dBm, over 1 %
 lost, over 1.5 s, or a restart after a power dip, crash or watchdog. Sensors that send none of these fields show
 "Not reported". The readings table shows the date with the time, and `rssi` and `last_send_ms` columns.
@@ -121,7 +124,8 @@ lost, over 1.5 s, or a restart after a power dip, crash or watchdog. Sensors tha
 Buffered readings (`timestamp`, `queued`, `queue_size`): every chart, trace report, unit card and alert uses the
 time a reading was taken (`measured_at`). The readings table shows that time, adds "arrived … from the buffer"
 when it came over a minute later, a `queued` column, and "node clock wrong" when the node's timestamp could not be
-trusted (the reading is then timed on arrival). The network table adds a Buffer column: how many readings came
+trusted, or "node clock not set yet" when the node sent `time_synced: false` (either way the reading is timed on
+arrival). The network table adds a Buffer column: how many readings came
 late, how far behind, and how many still wait on the node.
 
 ## Control chart limits (`src/lib/spc.js`)

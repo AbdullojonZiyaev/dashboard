@@ -3,7 +3,7 @@ import { deviceInfo } from "../data/registry.js";
 import { BACKEND, statusLabel, useBackendReadings, useLiveSpec } from "../lib/backend.js";
 import { outOfRange } from "../lib/alerts.js";
 import { fmtDateTime, fmtDateTimeSec, fmtNum, fmtSpan, fmtTimeSec, plural } from "../lib/format.js";
-import { networkStats, resetText, RESETS, signalWord } from "../lib/network.js";
+import { chipRevText, networkStats, resetText, RESETS, signalWord } from "../lib/network.js";
 import { api } from "../lib/tracking.js";
 import { setParams } from "../lib/router.js";
 import { Code, StatusIcon } from "../components/Badges.jsx";
@@ -34,7 +34,7 @@ const COMPARE = [
   ["GPS position", "no", "yes", "Where a truck is"],
   ["SD card and buffered messages", "yes", "yes", "queued and queue_size: shows readings that arrived late and how many still wait on the node"],
   ["Sensor health (CRC, heater, errors)", "part", "yes", "Faulty-sensor alerts (status, e.g. SENSOR_ERROR)"],
-  ["Boot and diagnostic messages", "part", "yes", "Restarts and why (uptime_s, reset_reason), free memory (free_heap); no firmware version yet"],
+  ["Boot and diagnostic messages", "part", "yes", "Restarts and why (uptime_s, reset_reason, boot_count), free memory (free_heap, min_free_heap), firmware_version, chip and access point after each boot or reconnect"],
 ];
 const CMP_WORD = { yes: "Yes", no: "No", part: "Partly" };
 
@@ -99,7 +99,7 @@ function CurrentView({ ctx }) {
         // Shown at the time it was taken; buffered readings also say when they arrived
         const taken = Date.parse(r.measured_at ?? r.received_at) / 1000;
         const arrived = Date.parse(r.received_at) / 1000;
-        return { ...r, received: taken, late: null, arrived: arrived - taken > 60 || r.queued ? arrived : null, wrongClock: r.device_time && r.time_source === "server" ? Date.parse(r.device_time) / 1000 : null };
+        return { ...r, received: taken, late: null, arrived: arrived - taken > 60 || r.queued ? arrived : null, wrongClock: r.device_time && r.time_source === "server" && r.time_synced !== false ? Date.parse(r.device_time) / 1000 : null, unsynced: r.time_synced === false };
       })
     : simulated;
   const devices = [...new Set(all.map((r) => r.device))].sort();
@@ -115,6 +115,7 @@ function CurrentView({ ctx }) {
           {fmtDateTimeSec(r.received)}
           {r.late && <span className="tone-warn small"> · measured {fmtDateTimeSec(r.late)}, sent late</span>}
           {r.arrived && <span className="tone-warn small"> · arrived {fmtDateTimeSec(r.arrived)}{r.queued ? " from the buffer" : ""}</span>}
+          {r.unsynced && <span className="tone-warn small"> · node clock not set yet, timed on arrival</span>}
           {r.wrongClock && <span className="tone-bad small"> · node clock wrong: it sent {new Date(r.wrongClock * 1000).toLocaleString("en-GB", { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit", second: "2-digit" })}, timed on arrival</span>}
         </span>
       ),
@@ -170,7 +171,7 @@ function CurrentView({ ctx }) {
         </div>
       </div>
 
-      {live && <NetworkHealth devices={backend.devices.map((d) => d.device)} only={p.unit} />}
+      {live && <NetworkHealth devices={backend.devices.map((d) => d.device)} latest={backend.devices} only={p.unit} />}
 
       <div className="toolbar">
         <FilterSelect label="Device" value={p.unit} options={devices.map((d) => [d, d])} onChange={(x) => setParams(route, { unit: x })} />
@@ -215,10 +216,31 @@ function useNetwork(devices) {
 const TONE = { good: "tone-good", fair: "tone-warn", poor: "tone-bad", unknown: "muted" };
 const kb = (b) => `${Math.round(b / 1024)} KB`;
 
-function NetworkHealth({ devices, only }) {
+function NetworkHealth({ devices, latest = [], only }) {
   const shown = only ? devices.filter((d) => d === only) : devices;
   const { byDevice, error } = useNetwork(shown);
-  const rows = shown.map((device) => ({ device, s: byDevice[device] })).filter((r) => r.s);
+  // Firmware, boot count, access point and chip are sent only after a boot or a reconnect: when that
+  // was more than 24 h ago, they come from /api/devices (the newest message that had them)
+  const known = Object.fromEntries(latest.map((d) => [d.device, d]));
+  const rows = shown
+    .map((device) => {
+      const s = byDevice[device];
+      if (!s) return null;
+      const d = known[device] ?? {};
+      const n = s.node;
+      const node = {
+        ...n,
+        firmware: n.firmware ?? d.firmware_version ?? null,
+        bootCount: n.bootCount ?? d.boot_count ?? null,
+        bssid: n.bssid ?? d.bssid ?? null,
+        channel: n.channel ?? d.channel ?? null,
+        chip: n.chip ?? d.chip_model ?? null,
+        chipRevision: n.chipRevision ?? d.chip_revision ?? null,
+        mac: n.mac ?? d.mac ?? null,
+      };
+      return { device, s: { ...s, node } };
+    })
+    .filter(Boolean);
   const dash = <span className="muted">–</span>;
   const columns = [
     { key: "device", label: "Sensor", render: (r) => <Code>{r.device}</Code>, sort: (r) => r.device },
@@ -267,7 +289,25 @@ function NetworkHealth({ devices, only }) {
       ),
       sort: (r) => r.s.lossPct ?? -1,
     },
-    { key: "rc", label: "Wi-Fi reconnects", render: (r) => (r.s.reconnects ?? dash), sort: (r) => r.s.reconnects ?? -1 },
+    {
+      key: "rc",
+      label: "Wi-Fi",
+      render: (r) => {
+        const n = r.s.node;
+        if (r.s.reconnects === null && r.s.sendFailures === null && !n.bssid) return dash;
+        return (
+          <span title={n.bssid ? `Access point ${n.bssid}${n.channel !== null ? `, channel ${n.channel}` : ""}${n.accessPoints > 1 ? `; used ${n.accessPoints} access points in 24 h` : ""}` : "Access point not reported"}>
+            {r.s.reconnects ?? "–"} reconnects
+            <span className="muted small">
+              {r.s.sendFailures !== null && <span className={r.s.sendFailures ? "tone-warn" : ""}> · {plural(r.s.sendFailures, "failed send")}</span>}
+              {n.bssid && ` · AP …${n.bssid.slice(-5)}${n.channel !== null ? ` ch ${n.channel}` : ""}`}
+              {n.accessPoints > 1 && ` · ${n.accessPoints} APs`}
+            </span>
+          </span>
+        );
+      },
+      sort: (r) => (r.s.reconnects ?? -1) + (r.s.sendFailures ?? 0),
+    },
     {
       key: "restarts",
       label: "Restarts",
@@ -300,13 +340,32 @@ function NetworkHealth({ devices, only }) {
       sort: (r) => r.s.buffer.late,
     },
     { key: "up", label: "Uptime", render: (r) => (r.s.uptime !== null ? fmtSpan(r.s.uptime) : dash), sort: (r) => r.s.uptime ?? -1 },
+    {
+      key: "node",
+      label: "Node",
+      render: (r) => {
+        const n = r.s.node;
+        if (!n.firmware && !n.chip && n.bootCount === null) return dash;
+        const tip = [n.chip && `Chip ${n.chip}${n.chipRevision !== null ? ` ${chipRevText(n.chipRevision)}` : ""}`, n.mac && `MAC ${n.mac}`, n.bootCount !== null && `${n.bootCount} boots in total`].filter(Boolean).join("\n");
+        return (
+          <span title={tip}>
+            {n.firmware ? `v${n.firmware.replace(/^v/i, "")}` : "firmware ?"}
+            <span className="muted small">
+              {n.bootCount !== null && ` · boot ${n.bootCount}`}
+              {n.chip && ` · ${n.chip}`}
+            </span>
+          </span>
+        );
+      },
+      sort: (r) => r.s.node.firmware ?? "",
+    },
     { key: "heap", label: "Free memory", render: (r) => (r.s.heap ? <span>{kb(r.s.heap.last ?? r.s.heap.min)} <span className="muted small">lowest {kb(r.s.heap.min)}</span></span> : dash), sort: (r) => r.s.heap?.min ?? -1 },
   ];
   return (
     <section className="card flush net-health">
       <div className="card-head padded">
         <h2>Network and node health · last 24 h</h2>
-        <span className="muted small">From rssi, seq, last_send_ms, wifi_reconnects, uptime_s, free_heap, reset_reason, timestamp, queued and queue_size in each message. Hover a value for details.</span>
+        <span className="muted small">From rssi, seq, last_send_ms, wifi_reconnects, send_failures, uptime_s, free_heap, min_free_heap, reset_reason, timestamp, time_synced, queued and queue_size in each message, and firmware_version, boot_count, bssid, channel, chip_model, chip_revision and mac after each boot or reconnect. Hover a value for details.</span>
       </div>
       {error && <p className="error small">Couldn't load: {error}</p>}
       <DataTable label="Network and node health" columns={columns} rows={rows} rowKey={(r) => r.device} keyboard={false} empty="Loading…" />

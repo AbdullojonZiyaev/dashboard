@@ -5,6 +5,10 @@
 //   uptime_s        seconds since boot                 free_heap        free memory in bytes
 //   reset_reason    why the node last started (POWER_ON, BROWNOUT, PANIC, WATCHDOG, ...)
 //   queued / queue_size  sent from the node's buffer / readings still waiting there
+//   time_synced     the node's clock was set (NTP)     min_free_heap    lowest free memory since boot
+//   send_failures   failed uploads since boot
+// and, in the first message after a boot or a Wi-Fi reconnect only:
+//   firmware_version, boot_count, bssid and channel (access point), chip_model, chip_revision, mac
 // Readings are ordered by when they were taken (measured_at), so buffered ones fall in place.
 
 import { signalInfo } from "./describe.js";
@@ -78,16 +82,28 @@ export function networkStats(rows) {
   const counted = lossMethod === "seq" ? withSeq.length - duplicates : rs.length;
   const lossPct = lossMethod ? (lost / Math.max(1, counted + lost)) * 100 : null;
 
-  // Wi-Fi reconnections: the counter's rise within each boot
-  let reconnects = null;
-  for (const boot of boots) {
-    const c = boot.map((r) => num(r.wifi_reconnects)).filter((v) => v !== null);
-    if (c.length) reconnects = (reconnects ?? 0) + (c[c.length - 1] - c[0]) + (boot === boots[0] ? 0 : c[0]);
-  }
+  // Counters since boot (Wi-Fi reconnections, failed sends): their rise within each boot
+  const rise = (field) => {
+    let total = null;
+    for (const boot of boots) {
+      const c = boot.map((r) => num(r[field])).filter((v) => v !== null);
+      if (c.length) total = (total ?? 0) + (c[c.length - 1] - c[0]) + (boot === boots[0] ? 0 : c[0]);
+    }
+    return total;
+  };
+  const reconnects = rise("wifi_reconnects");
+  const sendFailures = rise("send_failures");
 
   const rssi = rs.map((r) => num(r.rssi)).filter((v) => v !== null);
   const send = rs.map((r) => num(r.last_send_ms)).filter((v) => v !== null);
   const heap = rs.map((r) => num(r.free_heap)).filter((v) => v !== null);
+  const lowestHeap = rs.map((r) => num(r.min_free_heap)).filter((v) => v !== null);
+  // Sent only after a boot or reconnect: the newest value in the window (null if none)
+  const newest = (field) => {
+    for (let i = rs.length - 1; i >= 0; i--) if (rs[i][field] != null) return rs[i][field];
+    return null;
+  };
+  const accessPoints = new Set(rs.map((r) => r.bssid).filter(Boolean));
   // Buffer: readings that arrived later than they were taken, and how far behind
   const late = rs.filter((r) => r.queued === true || (r.received_at && tsOf(r.received_at) - r.ts > LATE_S));
   const delays = late.map((r) => tsOf(r.received_at) - r.ts).filter((d) => Number.isFinite(d) && d >= 0);
@@ -95,7 +111,9 @@ export function networkStats(rows) {
   // The queue left now: from the reading that arrived last (ties: the one stored last)
   const arrivedAfter = (r, a) => tsOf(r.received_at) > tsOf(a.received_at) || (tsOf(r.received_at) === tsOf(a.received_at) && (r.id ?? 0) > (a.id ?? 0));
   const newestArrival = rs.reduce((a, r) => (arrivedAfter(r, a) ? r : a), rs[0]);
-  const wrongClock = rs.filter((r) => r.device_time && r.time_source === "server").length;
+  // Timed on arrival: the node said its clock wasn't set, or it sent an implausible time
+  const unsynced = rs.filter((r) => r.time_synced === false).length;
+  const wrongClock = rs.filter((r) => r.device_time && r.time_source === "server" && r.time_synced !== false).length;
   const s = {
     count: rs.length,
     from: rs[0].ts,
@@ -107,10 +125,21 @@ export function networkStats(rows) {
     lossPct,
     lossMethod,
     reconnects,
+    sendFailures,
     restarts,
     resetReason: last.reset_reason ?? null,
     uptime: num(last.uptime_s),
-    heap: heap.length ? { last: num(last.free_heap), min: Math.min(...heap) } : null,
+    heap: heap.length || lowestHeap.length ? { last: num(last.free_heap), min: Math.min(...heap, ...lowestHeap) } : null,
+    node: {
+      firmware: newest("firmware_version"),
+      bootCount: num(newest("boot_count")),
+      bssid: newest("bssid"),
+      channel: num(newest("channel")),
+      accessPoints: accessPoints.size,
+      chip: newest("chip_model"),
+      chipRevision: num(newest("chip_revision")),
+      mac: newest("mac"),
+    },
     buffer: {
       late: late.length,
       maxDelay: delays.length ? Math.max(...delays) : null,
@@ -118,6 +147,7 @@ export function networkStats(rows) {
       queueMax: queues.length ? Math.max(...queues) : null,
     },
     wrongClock,
+    unsynced,
   };
   s.quality = quality(s);
   return s;
@@ -128,6 +158,7 @@ export function quality(s) {
   if (!s) return { level: "unknown", label: "Not reported", reasons: [] };
   const poor = [];
   const fair = [];
+  if (s.unsynced) fair.push(`node clock not set (${s.unsynced} ${s.unsynced === 1 ? "reading" : "readings"} timed on arrival)`);
   if (s.wrongClock) fair.push(`node clock wrong (${s.wrongClock} ${s.wrongClock === 1 ? "reading" : "readings"} timed on arrival)`);
   if (s.buffer?.queueNow > 0) fair.push(`${s.buffer.queueNow} readings still waiting on the node`);
   if (!s.rssi && !s.send && s.lossMethod !== "seq" && !fair.length) return { level: "unknown", label: "Not reported", reasons: [] };
@@ -148,5 +179,8 @@ export function quality(s) {
   if (fair.length) return { level: "fair", label: "Fair", reasons: fair };
   return { level: "good", label: "Good", reasons: [] };
 }
+
+// Chip revision as the newer ESP32 core reports it: 301 means v3.1 (older cores send 3)
+export const chipRevText = (r) => (Number.isFinite(r) ? (r >= 100 ? `v${Math.floor(r / 100)}.${r % 100}` : `v${r}`) : null);
 
 export const signalWord = (rssi) => signalInfo(rssi).label;

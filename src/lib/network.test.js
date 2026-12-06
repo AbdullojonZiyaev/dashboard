@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { networkStats, quality, resetText } from "./network.js";
+import { chipRevText, networkStats, quality, resetText } from "./network.js";
 
 const t0 = Date.parse("2026-12-01T10:00:00Z");
 const at = (min) => new Date(t0 + min * 60e3).toISOString();
@@ -65,5 +65,26 @@ describe("network stats", () => {
     const s = networkStats(rows);
     expect(s.wrongClock).toBe(5);
     expect(s.quality.reasons.join()).toContain("node clock wrong");
+  });
+  it("a node that says its clock isn't set is told apart from a wrong clock", () => {
+    const rows = Array.from({ length: 3 }, (_, i) => ({ ...msg(i), measured_at: at(i), device_time: "1970-01-01T00:00:12Z", time_source: "server", time_synced: false }));
+    const s = networkStats(rows);
+    expect(s).toMatchObject({ unsynced: 3, wrongClock: 0 });
+    expect(s.quality.reasons.join()).toContain("node clock not set");
+  });
+  it("failed sends, lowest memory and the node's identity (sent after a boot or reconnect only)", () => {
+    const first = { firmware_version: "1.4.0", boot_count: 42, bssid: "A4:5E:60:12:34:56", channel: 6, chip_model: "ESP32-D0WD-V3", chip_revision: 301, mac: "88:57:21:8E:38:28" };
+    const rows = [
+      msg(0, { ...first, send_failures: 0, min_free_heap: 198320 }),
+      msg(1, { send_failures: 2, min_free_heap: 190000 }),
+      msg(2, { send_failures: 3, min_free_heap: 190000, wifi_reconnects: 1, bssid: "A4:5E:60:00:00:01", channel: 11 }),
+      msg(3, { send_failures: 3, min_free_heap: 190000, wifi_reconnects: 1 }),
+    ];
+    const s = networkStats(rows);
+    expect(s.sendFailures).toBe(3);
+    expect(s.heap.min).toBe(190000);
+    expect(s.node).toEqual({ firmware: "1.4.0", bootCount: 42, bssid: "A4:5E:60:00:00:01", channel: 11, accessPoints: 2, chip: "ESP32-D0WD-V3", chipRevision: 301, mac: "88:57:21:8E:38:28" });
+    expect(chipRevText(301)).toBe("v3.1");
+    expect(chipRevText(3)).toBe("v3");
   });
 });
