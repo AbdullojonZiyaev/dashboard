@@ -2,6 +2,7 @@
 
 import QRCode from "qrcode";
 import { fmtQty, kindLabel, qrText, stageOf } from "./tracking.js";
+import { isAllergen, tagNames } from "./diet.js";
 
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 
@@ -38,10 +39,25 @@ export async function printLabels(items) {
 }
 
 export const unitLabel = (u) => ({ type: "unit", code: u.code, title: u.name, note: kindLabel(u.kind) });
-export const batchLabel = (b) => ({
-  type: "batch",
-  code: b.code,
-  title: b.name,
-  note: [fmtQty(b), b.supplier, b.supplier_lot && `lot ${b.supplier_lot}`, b.flight, b.expires_at && `use by ${new Date(b.expires_at).toLocaleString([], { dateStyle: "short", timeStyle: "short" })}`].filter(Boolean).join(" · "),
-  tag: stageOf(b.stage).label.toUpperCase(),
-});
+// The allergens go on the label too (from all its lots): "Contains: gluten, milk · May contain: sesame"
+export const batchLabel = (b) => {
+  const allergens = (b.contains_all ?? b.contains ?? []).filter(isAllergen);
+  const may = b.may_contain_all ?? b.may_contain ?? [];
+  return {
+    type: "batch",
+    code: b.code,
+    title: b.meal_code ? `${b.meal_code} · ${b.name}` : b.name,
+    note: [
+      fmtQty(b),
+      b.supplier,
+      b.supplier_lot && `lot ${b.supplier_lot}`,
+      b.flight,
+      b.expires_at && `use by ${new Date(b.expires_at).toLocaleString([], { dateStyle: "short", timeStyle: "short" })}`,
+      allergens.length && `Contains: ${tagNames(allergens).toLowerCase()}`,
+      may.length && `May contain: ${tagNames(may).toLowerCase()}`,
+    ]
+      .filter(Boolean)
+      .join(" · "),
+    tag: stageOf(b.stage).label.toUpperCase(),
+  };
+};

@@ -84,6 +84,27 @@ temperatures, doors, batteries, signal and any unit by name. The panel header sh
 The endpoint only exists in `npm run dev` and `npm run preview`; a static build on another web server uses the
 offline answers until the FastAPI backend provides `/api/chat`.
 
+## Allergens, halal and special meals (`src/lib/diet.js`, `src/components/Diet.jsx`)
+
+Recorded once, on the **ingredient lot** when it is received (Manage → Batches → New batch, or the phone's
+New batch): **Contains** (the 14 major allergens, plus diet tags the airline's special meals rule out:
+beef, other meat, poultry, raw fish, gelatine, animal fat, honey, root vegetables), **May contain (traces)**
+and the **halal certificate** (seen / not halal / not checked; it must be answered). Production and meal
+batches get them from every lot they were made from: nobody types them again.
+
+A **meal batch** can be a special meal (GFML, VGML, NLML, AVML, VJML, HNML, BBML, KSML, CHML, BLML, DBML, LFML,
+LSML, as on the Emirates dietary page). The form says at once if a picked production batch contains
+something the code rules out (GFML: gluten, NLML: milk, VGML: anything animal, ...), and the backend
+refuses it. A lot that is not halal can't be used in production (all meals must be halal).
+
+When a lot is corrected later (Manage → Batches → **Allergens**, e.g. the supplier reports undeclared
+milk), it is saved and the message lists the special meals made from it that now break their code. Those,
+and anything made from a non-halal lot, show **can't load** in the Allergens column, a red notice on
+Batches and on the batch's Trace page, and the backend refuses to scan them into a truck or trolley
+(a fridge or cold room is fine). Admins can change a meal batch's code (**Meal code**). QR labels print
+the meal code, "Contains: …" and "May contain: …"; the batch and trace reports list allergens, halal and
+the special meal.
+
 ## Live sensor alerts (`src/lib/liveAlerts.js`)
 
 The backend raises and stores the alerts of the real sensors (`/api/alerts`, see the backend README), so
@@ -235,6 +256,7 @@ src/
     backend.js           reads readings and devices from the backend API
     tracking.js          batch tracking: API calls, sign-in session, QR code text, units' contents
     labels.js            printable QR labels (qrcode)
+    diet.js              allergens, diet tags, halal, special meal codes (same lists as the backend)
     view.js              Customize view options
     router.js            hash routes (#/page/arg?filters) so Back keeps filters
     prefs.js             theme, density, handled alerts, recent meals (browser storage)

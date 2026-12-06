@@ -3418,3 +3418,33 @@ input[aria-invalid="true"] {
   font-size: 14px;
   font-weight: 600;
 }
+
+/* Allergens, halal and special meals (components/Diet.jsx) */
+.diet-pick {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  border: none;
+}
+.diet-group {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.diet-pick .chip {
+  min-height: 32px;
+  padding: 0 12px;
+}
+.diet-cell {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+}
+.diet-cell .pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}

@@ -6,6 +6,7 @@
 
 import { STAGES, api, batchStays, fmtQty, missingInputs, stageOf, stayTemps, traceBack, traceForward, treeBatches, tsOf } from "./tracking.js";
 import { leftOf } from "./validate.js";
+import { HALAL_TEXT, isAllergen, tagNames } from "./diet.js";
 import { downloadBlob, fileStamp } from "./export.js";
 import { fmtDateTime, fmtSpan } from "./format.js";
 
@@ -42,6 +43,7 @@ export function batchFlags(b, now) {
   else if (exp && exp - now < 86400) out.push("use-by within 24 h");
   if (missingInputs(b)) out.push("not traceable");
   if (b.stage !== "meal" && leftOf(b) === 0) out.push("used up");
+  if (b.problems?.length) out.push(b.problems.some((p) => p.kind === "halal") ? "not halal" : "breaks its special meal");
   if (!b.active) out.push("closed");
   return out;
 }
@@ -56,6 +58,10 @@ export function reportRow(b, unitName, now, byCode = new Map()) {
     left: b.stage === "meal" || leftOf(b) === null ? "–" : `${round(leftOf(b))} ${b.quantity_unit ?? ""}`.trim(),
     supplier: [b.supplier, b.supplier_lot && `lot ${b.supplier_lot}`].filter(Boolean).join(", ") || "–",
     flight: b.flight ?? "–",
+    mealCode: b.meal_code ?? "–",
+    allergens: tagNames((b.contains_all ?? []).filter(isAllergen)) || "–",
+    mayContain: tagNames(b.may_contain_all ?? []) || "–",
+    halal: HALAL_TEXT[b.halal_status] ?? "–",
     madeFrom: (b.inputs ?? []).map((i) => (i.amount ? `${i.code} (${round(i.amount)} ${byCode.get(i.code)?.quantity_unit ?? ""})`.replace(" )", ")") : i.code)).join(", ") || (missingInputs(b) ? "NOTHING LINKED" : "–"),
     wentInto: (b.used_in ?? []).join(", ") || "–",
     now: !b.active ? "closed" : b.container ? unitName(b.container) : "not in a unit",
@@ -95,7 +101,8 @@ function columnsFor(stage) {
   if (stage === "ingredient") c.push(["Supplier", "supplier"]);
   if (stage !== "ingredient") c.push(["Made from", "madeFrom"]);
   if (stage !== "meal") c.push(["Went into", "wentInto"]);
-  if (stage === "meal") c.push(["Flight", "flight"]);
+  if (stage === "meal") c.push(["Flight", "flight"], ["Special meal", "mealCode"]);
+  c.push(["Allergens", "allergens"]);
   c.push(["Now", "now"], ["Registered", "registered"], ["Use by", "useBy"], ["Flags", "flags"]);
   return c;
 }
@@ -254,7 +261,10 @@ export async function downloadBatchesExcel({ batches, units, stages, period, inc
       ...(key === "ingredient" ? [["Supplier", "supplier", 20], ["Supplier lot", "supplierLot", 14]] : []),
       ...(key !== "ingredient" ? [["Made from", "madeFrom", 24]] : []),
       ...(key !== "meal" ? [["Went into", "wentInto", 20]] : []),
-      ...(key === "meal" ? [["Flight", "flight", 10]] : []),
+      ...(key === "meal" ? [["Flight", "flight", 10], ["Special meal", "mealCode", 10]] : []),
+      ["Allergens", "allergens", 22],
+      ["May contain", "mayContain", 16],
+      ["Halal", "halal", 16],
       ["Now in", "now", 16],
       ["Registered", "registered", 18],
       ["Use by", "useBy", 18],
@@ -276,6 +286,7 @@ export async function downloadBatchesExcel({ batches, units, stages, period, inc
           supplier: b.supplier ?? "",
           supplierLot: b.supplier_lot ?? "",
           flight: b.flight ?? "",
+          mealCode: b.meal_code ?? "",
           registered: date(b.created_at),
           useBy: date(b.expires_at),
           status: b.active ? "open" : "closed",
@@ -384,7 +395,11 @@ export async function downloadTraceReport({ batch, batches, spec, now = Date.now
       ["Quantity", fmtQty(batch) || "–"],
       ...(batch.stage !== "meal" && leftOf(batch) !== null ? [["Left (not linked to other batches)", `${round(leftOf(batch))} ${batch.quantity_unit ?? ""}`]] : []),
       ...(batch.stage === "ingredient" ? [["Supplier", [batch.supplier, batch.supplier_lot && `lot ${batch.supplier_lot}`].filter(Boolean).join(", ") || "–"]] : []),
-      ...(batch.stage === "meal" ? [["Flight", batch.flight ?? "–"]] : []),
+      ...(batch.stage === "meal" ? [["Flight", batch.flight ?? "–"], ["Special meal", batch.meal_code ?? "none"]] : []),
+      ["Allergens", tagNames((batch.contains_all ?? []).filter(isAllergen)) || "none recorded"],
+      ["May contain", tagNames(batch.may_contain_all ?? []) || "–"],
+      ["Halal", HALAL_TEXT[batch.halal_status] ?? "–"],
+      ...(batch.problems?.length ? [["Can't be loaded", batch.problems.map((x) => x.text).join("; ")]] : []),
       ["Registered", fmtDateTime(tsOf(batch.created_at))],
       ["Use by", batch.expires_at ? fmtDateTime(tsOf(batch.expires_at)) : "–"],
       ["Status", batch.active ? "open" : `closed ${batch.closed_at ? fmtDateTime(tsOf(batch.closed_at)) : ""}${batch.closed_by ? ` by ${batch.closed_by}` : ""}`],

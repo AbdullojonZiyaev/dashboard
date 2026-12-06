@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { AlertTriangle, Archive, ArchiveRestore, ArrowRight, Download, FileText, Link2, Plane, Printer, QrCode, Search, Smartphone, Trash2 } from "lucide-react";
+import { AlertTriangle, Archive, ArchiveRestore, ArrowRight, Download, FileText, Link2, Plane, Printer, QrCode, Search, Smartphone, Trash2, Wheat } from "lucide-react";
 import { isFault, statusLabel, useLiveSpec } from "../lib/backend.js";
 import { fmtAgo, fmtDateTime, fmtNum, fmtSpan, fmtTime, plural } from "../lib/format.js";
 import { downloadBlob } from "../lib/export.js";
@@ -33,6 +33,8 @@ import { codeError, deviceError, passwordError, textError, usernameError } from 
 import DataTable from "../components/DataTable.jsx";
 import SignIn from "../components/SignIn.jsx";
 import { Segmented, Skeleton } from "../components/UI.jsx";
+import { DietCell, DietNotices, HalalPicker, MealCodePicker, TagPicker, dietFacts } from "../components/Diet.jsx";
+import { blocked } from "../lib/diet.js";
 
 const VIEWS = [
   ["units", "Storage"],
@@ -281,9 +283,10 @@ function BatchList({ data, route }) {
   const now = Date.now() / 1000;
   const pool = closed ? data.allBatches : data.batches;
   const s = q.trim().toLowerCase();
-  const rows = pool.filter((b) => (stage === "all" || b.stage === stage) && (!s || [b.code, b.name, b.flight, b.supplier, b.supplier_lot].some((x) => (x ?? "").toLowerCase().includes(s))));
+  const rows = pool.filter((b) => (stage === "all" || b.stage === stage) && (!s || [b.code, b.name, b.flight, b.supplier, b.supplier_lot, b.meal_code].some((x) => (x ?? "").toLowerCase().includes(s))));
   const count = (k) => pool.filter((b) => b.stage === k).length;
   const unlinked = data.batches.filter(missingInputs);
+  const stuck = blocked(data.batches).filter((b) => b.stage !== "ingredient");
 
   const columns = [
     { key: "code", label: "Code", render: (b) => <span className="code">{b.code}</span>, sort: (b) => b.code },
@@ -296,6 +299,7 @@ function BatchList({ data, route }) {
       render: (b) => (missingInputs(b) ? <NotLinked b={b} /> : b.inputs?.length ? b.inputs.map((i) => i.code).join(", ") : b.stage === "ingredient" && b.supplier ? <span className="muted">{b.supplier}</span> : "–"),
     },
     { key: "used", label: "Used in", render: (b) => (b.used_in?.length ? b.used_in.join(", ") : b.flight ? <span className="muted">flight {b.flight}</span> : "–") },
+    { key: "diet", label: "Allergens", render: (b) => <DietCell b={b} />, sort: (b) => (b.problems?.length ? 0 : 1) },
     { key: "where", label: "Now in", render: (b) => (!b.active ? <span className="muted">closed</span> : (unitName(b.container) ?? <span className="muted">no unit</span>)), sort: (b) => unitName(b.container) ?? "" },
     { key: "exp", label: "Use by", render: (b) => <Expiry b={b} now={now} />, sort: (b) => b.expires_at ?? "9" },
     { key: "made", label: "Registered", render: (b) => fmtDateTime(tsOf(b.created_at)), sort: (b) => b.created_at },
@@ -303,6 +307,19 @@ function BatchList({ data, route }) {
 
   return (
     <>
+      {stuck.length > 0 && (
+        <p className="notice notice-critical" role="alert">
+          <AlertTriangle size={18} aria-hidden="true" />
+          <span>
+            {plural(stuck.length, "batch", "batches")} can't be loaded on a truck or trolley:{" "}
+            {stuck
+              .slice(0, 6)
+              .map((b) => `${b.code}${b.container ? ` (in ${unitName(b.container) ?? b.container})` : ""}`)
+              .join(", ")}
+            {stuck.length > 6 ? "…" : ""}. Open one to see why (allergen against its special meal, or not halal).
+          </span>
+        </p>
+      )}
       {unlinked.length > 0 && (
         <p className="notice notice-warning">
           <AlertTriangle size={18} aria-hidden="true" />
@@ -682,6 +699,12 @@ export function BatchJourney({ batch, batches, units }) {
             <dt>Use by</dt>
             <dd>{batch.expires_at ? <Expiry b={batch} now={now} /> : "–"}</dd>
           </div>
+          {dietFacts(batch).map(([k, val]) => (
+            <div key={k}>
+              <dt>{k}</dt>
+              <dd>{val}</dd>
+            </div>
+          ))}
           <div>
             <dt>Registered</dt>
             <dd>{fmtDateTime(tsOf(batch.created_at))}</dd>
@@ -695,6 +718,7 @@ export function BatchJourney({ batch, batches, units }) {
             <dd className={hot.length ? "tone-bad" : ""}>{hot.length ? `Outside ${spec.lsl}–${spec.usl} °C in ${plural(hot.length, "unit")}` : Object.values(temps).some((t) => t.n) ? `Within ${spec.lsl}–${spec.usl} °C` : "No sensor data"}</dd>
           </div>
         </dl>
+        <DietNotices b={batch} loadedIn={batch.active && current?.unit && ["truck", "trolley"].includes(unitOf(current.unit)?.kind) ? name(current.unit) : null} />
       </section>
 
       <div className="trace-cols">
@@ -918,10 +942,12 @@ function ManageBatches({ data, run, print, patch, auth }) {
   const [adding, setAdding] = useState(false);
   const [linking, setLinking] = useState(null); // code of the batch getting more inputs
   const [linkInputs, setLinkInputs] = useState([]);
+  const [editing, setEditing] = useState(null); // code of the batch whose allergens / meal code are being changed
   const all = data.allBatches;
   const open = all.filter((b) => b.active);
   const rows = open.filter((b) => b.stage === stage);
   const linkBatch = linking && all.find((b) => b.code === linking);
+  const editBatch = editing && all.find((b) => b.code === editing);
   const st = stageOf(stage);
 
   const columns = [
@@ -934,6 +960,7 @@ function ManageBatches({ data, run, print, patch, auth }) {
     stage === "meal"
       ? { key: "flight", label: "Flight", render: (b) => b.flight ?? "–", sort: (b) => b.flight ?? "" }
       : { key: "into", label: "Went into", render: (b) => (b.used_in ?? []).join(", ") || "–" },
+    { key: "diet", label: stage === "meal" ? "Special meal · allergens" : "Allergens", render: (b) => <DietCell b={b} />, sort: (b) => (b.problems?.length ? 0 : 1) },
     { key: "exp", label: "Use by", render: (b) => (b.expires_at ? fmtDateTime(tsOf(b.expires_at)) : "–"), sort: (b) => b.expires_at ?? "" },
     {
       key: "act",
@@ -943,10 +970,23 @@ function ManageBatches({ data, run, print, patch, auth }) {
           <button className="btn btn-quiet btn-sm" onClick={() => print([batchLabel(b)])}>
             <QrCode size={14} /> Label
           </button>
+          {b.stage !== "production" && (
+            <button
+              className="btn btn-quiet btn-sm"
+              onClick={() => {
+                setEditing(b.code);
+                setLinking(null);
+                window.scrollTo({ top: 0, behavior: "smooth" });
+              }}
+            >
+              <Wheat size={14} /> {b.stage === "meal" ? "Meal code" : "Allergens"}
+            </button>
+          )}
           {INPUT_STAGE[b.stage] && (
             <button
               className="btn btn-quiet btn-sm"
               onClick={() => {
+                setEditing(null);
                 setLinking(b.code);
                 setLinkInputs([]);
                 window.scrollTo({ top: 0, behavior: "smooth" });
@@ -987,6 +1027,8 @@ function ManageBatches({ data, run, print, patch, auth }) {
         )}
       </section>
 
+      {editBatch && <DietEditor key={editBatch.code} b={editBatch} patch={patch} close={() => setEditing(null)} />}
+
       {linkBatch && (
         <section className="card">
           <div className="card-head">
@@ -1026,6 +1068,58 @@ function ManageBatches({ data, run, print, patch, auth }) {
         <DataTable label={st.plural} columns={columns} rows={rows} rowKey={(b) => b.code} keyboard={false} defaultSort={{ key: "code", dir: "asc" }} empty={`No open ${st.plural.toLowerCase()}. Closed ones are in the Closed tab.`} />
       </section>
     </>
+  );
+}
+
+// Change what an ingredient lot contains and its halal certificate, or a meal batch's special meal code.
+// A lot is always saved (a supplier may report an allergen late); the batches made from it that now
+// break their rules are listed, and they can't be loaded until sorted out.
+const HALAL_KEY = (h) => (h === true ? "yes" : h === false ? "no" : "unknown");
+const HALAL_VALUE = { yes: true, no: false, unknown: null };
+
+function DietEditor({ b, patch, close }) {
+  const [contains, setContains] = useState(b.contains ?? []);
+  const [may, setMay] = useState(b.may_contain ?? []);
+  const [halal, setHalal] = useState(HALAL_KEY(b.halal));
+  const [code, setCode] = useState(b.meal_code ?? "");
+  const lot = b.stage === "ingredient";
+  const save = async () => {
+    const body = lot ? { contains, may_contain: may, halal: HALAL_VALUE[halal] } : { meal_code: code || null };
+    const ok = await patch(`/api/batches/${enc(b.code)}`, body, (r) => {
+      const hit = r?.affected ?? [];
+      if (!hit.length) return `${b.code} saved`;
+      return `${b.code} saved. ${plural(hit.length, "batch", "batches")} made from it can't be loaded now: ${hit.map((x) => `${x.code}${x.flight ? ` (${x.flight})` : ""}`).join(", ")}. Check them before they go to the aircraft.`;
+    });
+    if (ok) close();
+  };
+  return (
+    <section className="card">
+      <div className="card-head">
+        <h2>
+          {lot ? "Allergens and halal of" : "Special meal of"} <span className="code">{b.code}</span> {b.name}
+        </h2>
+        <button className="btn btn-quiet btn-sm" onClick={close}>
+          Cancel
+        </button>
+      </div>
+      <div className="batch-form">
+        {lot ? (
+          <>
+            <TagPicker label="Contains" value={contains} onChange={(x) => (setContains(x), setMay(may.filter((t) => !x.includes(t))))} />
+            <TagPicker label="May contain (traces)" allergensOnly value={may} onChange={(x) => setMay(x.filter((t) => !contains.includes(t)))} />
+            <HalalPicker value={halal} onChange={setHalal} />
+            {(b.used_in ?? []).length > 0 && <p className="field-hint bf-wide">Already used in {b.used_in.join(", ")}: the change reaches every batch made from it.</p>}
+          </>
+        ) : (
+          <MealCodePicker value={code} onChange={setCode} />
+        )}
+        <div className="bf-wide bf-submit">
+          <button className="btn btn-primary" onClick={save}>
+            Save
+          </button>
+        </div>
+      </div>
+    </section>
   );
 }
 

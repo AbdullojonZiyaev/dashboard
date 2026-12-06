@@ -5,6 +5,8 @@ import { fmtDateTime } from "../lib/format.js";
 import ExpiryInput, { EXPIRY_BAD } from "./ExpiryInput.jsx";
 import { amountError, cleanFlight, codeError, flightError, leftOf, numberKeys, qtyError, textError, useByError } from "../lib/validate.js";
 import { Segmented } from "./UI.jsx";
+import { HalalPicker, MealCodePicker, TagPicker } from "./Diet.jsx";
+import { codeClashes, tagLabel } from "../lib/diet.js";
 
 // Check a code typed, picked or scanned as an input of a `stage` batch -> { batch } or { error }
 export function checkInput(code, stage, batches, chosen = []) {
@@ -18,11 +20,18 @@ export function checkInput(code, stage, batches, chosen = []) {
   const at = tsOf(b.expires_at);
   if (at && at < Date.now() / 1000) return { error: `${b.code} expired on ${fmtDateTime(at)}. Expired food can't be used.` };
   if (leftOf(b) === 0) return { error: `All of ${b.code} is used up: its ${fmtQty(b)} went into other batches` };
+  if (b.halal_status === "no") return { error: `${b.code} is not halal certified${b.stage === "ingredient" ? "" : " (one of its lots)"}, and all meals must be halal` };
   return { batch: b };
+}
+// The meal code rules out something the chosen inputs contain -> the message, else null
+export function clashText(code, inputs) {
+  const c = codeClashes(code, inputs);
+  return c.length ? `${code} must not contain ${c.map((x) => `${tagLabel(x.tag).toLowerCase()} (from ${x.from.join(", ")})`).join(", ")}` : null;
 }
 const article = (s) => `${/^[aeiou]/i.test(s) ? "an" : "a"} ${s.toLowerCase()}`;
 
-const blank = (stage) => ({ name: "", quantity: "", quantity_unit: stageOf(stage).units[0], supplier: "", supplier_lot: "", flight: "", expires_at: "" });
+const blank = (stage) => ({ name: "", quantity: "", quantity_unit: stageOf(stage).units[0], supplier: "", supplier_lot: "", flight: "", expires_at: "", contains: [], may_contain: [], halal: "", meal_code: "" });
+const HALAL_VALUE = { yes: true, no: false, unknown: null };
 
 // Register a batch of any stage, with what it was made from.
 // stage / setStage and inputs / setInputs can be passed in, so the scan page can add scanned inputs.
@@ -70,12 +79,14 @@ export default function BatchForm({ batches, onSubmit, stage: stageIn, setStage:
     supplier: stage === "ingredient" ? textError(v.supplier, { max: 120, label: "Supplier" }) : null,
     supplier_lot: stage === "ingredient" ? textError(v.supplier_lot, { max: 60, label: "Lot number" }) : null,
     flight: stage === "meal" ? flightError(v.flight) : null,
+    halal: stage === "ingredient" && !v.halal ? "Say whether the halal certificate was seen" : null,
+    meal_code: stage === "meal" && v.meal_code ? clashText(v.meal_code, inputs.map((i) => byCode.get(i.code)).filter(Boolean)) : null,
     expires_at: v.expires_at === EXPIRY_BAD ? "Finish the use-by" : useByError(v.expires_at),
   };
   const amountErrs = Object.fromEntries(inputs.map((i) => [i.code, amountError(i.amount, byCode.get(i.code))]));
   const errors = [...Object.values(err), ...Object.values(amountErrs)].filter(Boolean);
   // Shown at the field: a wrong value right away, an empty required one only after trying to save
-  const show = (k) => (err[k] && (tried || k !== "name" || v.name !== "") ? err[k] : null);
+  const show = (k) => (err[k] && (tried || (k === "name" ? v.name !== "" : k !== "halal")) ? err[k] : null);
 
   const submit = async (e) => {
     e.preventDefault();
@@ -93,6 +104,8 @@ export default function BatchForm({ batches, onSubmit, stage: stageIn, setStage:
       supplier: stage === "ingredient" ? v.supplier.trim() || null : null,
       supplier_lot: stage === "ingredient" ? v.supplier_lot.trim() || null : null,
       flight: stage === "meal" ? cleanFlight(v.flight) || null : null,
+      ...(stage === "ingredient" ? { contains: v.contains, may_contain: v.may_contain, halal: HALAL_VALUE[v.halal] } : {}),
+      meal_code: stage === "meal" ? v.meal_code || null : null,
       expires_at: v.expires_at ? new Date(v.expires_at).toISOString() : null,
       inputs: inputs.map((i) => ({ code: i.code, amount: i.amount === "" ? null : Number(i.amount) })),
     };
@@ -197,11 +210,27 @@ export default function BatchForm({ batches, onSubmit, stage: stageIn, setStage:
         </>
       )}
       {stage === "meal" && (
-        <label className="field">
-          <span className="field-label">Flight (optional)</span>
-          <input value={v.flight} onChange={(e) => setV({ ...v, flight: e.target.value.toUpperCase() })} placeholder="EK202" autoCapitalize="characters" maxLength={20} aria-invalid={Boolean(err.flight)} />
-          {err.flight && <span className="field-hint tone-bad">{err.flight}</span>}
-        </label>
+        <>
+          <label className="field">
+            <span className="field-label">Flight (optional)</span>
+            <input value={v.flight} onChange={(e) => setV({ ...v, flight: e.target.value.toUpperCase() })} placeholder="EK202" autoCapitalize="characters" maxLength={20} aria-invalid={Boolean(err.flight)} />
+            {err.flight && <span className="field-hint tone-bad">{err.flight}</span>}
+          </label>
+          <MealCodePicker value={v.meal_code} onChange={(x) => setV((old) => ({ ...old, meal_code: x }))} />
+          {err.meal_code && <p className="notice notice-critical bf-wide">{err.meal_code}</p>}
+        </>
+      )}
+      {stage === "ingredient" && (
+        <>
+          <TagPicker
+            label="Contains"
+            hint="From the label or the supplier's specification. Production and meal batches made from this lot get these automatically."
+            value={v.contains}
+            onChange={(x) => setV((old) => ({ ...old, contains: x, may_contain: old.may_contain.filter((t) => !x.includes(t)) }))}
+          />
+          <TagPicker label="May contain (traces)" hint="“May contain …” on the label: cross-contact at the supplier." allergensOnly value={v.may_contain} onChange={(x) => setV((old) => ({ ...old, may_contain: x.filter((t) => !old.contains.includes(t)) }))} />
+          <HalalPicker value={v.halal} onChange={(x) => setV((old) => ({ ...old, halal: x }))} error={show("halal")} />
+        </>
       )}
       <div className="bf-wide">
         <ExpiryInput label="Use by (optional)" value={v.expires_at} onChange={(x) => setV((old) => ({ ...old, expires_at: x }))} />
